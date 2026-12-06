@@ -44,7 +44,7 @@ struct DashboardView: View {
                 Picker("", selection: $ui.selectedTab) {
                     Label(l10n.t("وضعیت", "Status"), systemImage: "shield.lefthalf.filled")
                         .tag(DashboardTab.overview)
-                    Label(l10n.t("پینگ سایت‌ها", "Site Ping"), systemImage: "antenna.radiowaves.left.and.right")
+                    Label(l10n.t("DNS و سایت‌ها", "DNS & Sites"), systemImage: "antenna.radiowaves.left.and.right")
                         .tag(DashboardTab.sites)
                     Label(l10n.t("ترافیک", "Traffic"), systemImage: "chart.xyaxis.line")
                         .tag(DashboardTab.traffic)

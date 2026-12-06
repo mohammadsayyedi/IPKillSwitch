@@ -36,6 +36,8 @@ final class AppCoordinator: ObservableObject {
     @Published var speedHistory: [SpeedSample] = []
     @Published var sitePingResults: [UUID: SitePingResult] = [:]
     @Published var isCheckingSites: Bool = false
+    @Published var dnsLeakReport: DNSLeakReport = DNSLeakReport()
+    @Published var isTestingDNSLeak: Bool = false
 
     var dataFolderPath: String { appSupportURL.path }
 
@@ -45,7 +47,9 @@ final class AppCoordinator: ObservableObject {
     private let widgetController = DesktopWidgetController()
     private let trafficMonitor = TrafficMonitor()
     private let sitePingMonitor = SitePingMonitor()
+    private let dnsLeakTester = DNSLeakTester()
     private var sitePingTask: Task<Void, Never>?
+    private var dnsLeakTask: Task<Void, Never>?
     private let pathMonitor = NWPathMonitor()
     private let monitorQueue = DispatchQueue(label: "com.ipkillswitch.pathmonitor", qos: .userInitiated)
     private var pollingTask: Task<Void, Never>?
@@ -97,6 +101,7 @@ final class AppCoordinator: ObservableObject {
         pollingTask?.cancel()
         trafficTask?.cancel()
         sitePingTask?.cancel()
+        dnsLeakTask?.cancel()
         if let wakeObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
         }
@@ -263,6 +268,9 @@ final class AppCoordinator: ObservableObject {
                 appendArchive(eventType: .publicIPChanged, previousPublicIP: oldIP, triggered: false, actions: [], note: nil)
                 if settings.autoCheckSitesOnIPChange && !firewallCurrentlyBlocked {
                     checkAllSites()
+                }
+                if settings.autoCheckDNSLeakOnIPChange && !firewallCurrentlyBlocked {
+                    runDNSLeakTest()
                 }
             } else if previousSnapshot.wifiSSID != "—" && previousSnapshot.wifiSSID != localInfo.wifiSSID {
                 appendArchive(eventType: .wifiChanged, previousPublicIP: nil, triggered: false, actions: [], note: "\(previousSnapshot.wifiSSID) → \(localInfo.wifiSSID)")
@@ -821,6 +829,32 @@ final class AppCoordinator: ObservableObject {
         settings.pingSites = PingSiteTarget.defaults
         sitePingResults.removeAll()
         checkAllSites()
+    }
+
+    // MARK: - External DNS Leak Test
+
+    func runDNSLeakTest() {
+        dnsLeakTask?.cancel()
+        isTestingDNSLeak = true
+        dnsLeakReport.verdict = .testing
+        let ip = snapshot.publicIP
+        let cc = snapshot.countryCode
+
+        dnsLeakTask = Task { [weak self] in
+            guard let self else { return }
+            let report = await self.dnsLeakTester.runTest(currentPublicIP: ip, currentCountryCode: cc)
+            if Task.isCancelled { return }
+            self.dnsLeakReport = report
+            self.isTestingDNSLeak = false
+
+            if report.verdict == .leaking && self.protectionState == .armed && self.settings.triggerOnExternalDNSLeak {
+                let reason = self.l10n.t(
+                    "نشتی واقعی DNS شناسایی شد: \(report.summaryFA)",
+                    "External DNS Leak Detected: \(report.summaryEN)"
+                )
+                self.executeKillSwitch(reason: reason, eventType: .dnsChanged, previousPublicIP: nil)
+            }
+        }
     }
 
     // MARK: - Persistence

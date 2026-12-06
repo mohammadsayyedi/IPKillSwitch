@@ -11,7 +11,7 @@ Built with Swift and SwiftUI, designed to run quietly in the macOS menu bar and 
 ### Real-Time Network & Leak Monitoring
 - **Public IP & Geolocation**: Tracks your public IP, ISP, city, and country with configurable check intervals (2s–30s).
 - **Instant Local Network & Wi-Fi Detection**: Uses `NWPathMonitor` and `CoreWLAN` to detect Wi-Fi SSID switches and local IP/interface changes in milliseconds.
-- **Gateway & DNS Leak Detection**: Real-time monitoring of the default router (`State:/Network/Global/IPv4`) and active DNS servers (`State:/Network/Global/DNS`).
+- **Gateway & Real External DNS Leak Detection**: Real-time monitoring of the default router (`State:/Network/Global/IPv4`) and active macOS DNS servers (`State:/Network/Global/DNS`), plus a built-in **External DNS Leak Test** (like `dnsleaktest.com`) that identifies the actual external DNS resolvers, their countries/ISPs, warns on mismatches or Iranian DNS leaks on foreign IPs, and can optionally trigger the Kill Switch automatically.
 - **VPN Drop Detection**: Watches `utun`, `ppp`, `ipsec`, and `wg` interfaces.
 
 ### Zero-Leak Security & Kill Switch Actions
@@ -48,7 +48,7 @@ Built with Swift and SwiftUI, designed to run quietly in the macOS menu bar and 
 
 ### Option 1: Download Prebuilt Release (Recommended)
 
-1. Download `IPKillSwitch-v2.2.0-macOS-arm64.zip` from the [Releases](https://github.com/mohammadsayyedi/IPKillSwitch/releases) page.
+1. Download `IPKillSwitch-v2.3.0-macOS-arm64.zip` from the [Releases](https://github.com/mohammadsayyedi/IPKillSwitch/releases) page.
 2. Unzip and move `IPKillSwitch.app` to `/Applications/`.
 3. Since the binary is ad-hoc signed, remove the macOS quarantine attribute before first launch if prompted by Gatekeeper:
    ```bash
@@ -93,6 +93,7 @@ IPKillSwitch/
     ├── AppCoordinator.swift
     ├── KillSwitchEngine.swift
     ├── NetworkInspector.swift
+    ├── DNSLeakTester.swift
     ├── SitePingMonitor.swift
     ├── TrafficMonitor.swift
     ├── BiometricAuth.swift

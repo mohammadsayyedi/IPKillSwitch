@@ -171,11 +171,15 @@ struct SitePingView: View {
 
             Divider()
 
-            // Site List
+            // Main Scrollable Content: External DNS Leak Test + Site List
             ScrollView {
-                LazyVStack(spacing: 8) {
-                    ForEach(filteredSites) { site in
-                        siteRow(site)
+                VStack(spacing: 14) {
+                    dnsLeakCard
+
+                    LazyVStack(spacing: 8) {
+                        ForEach(filteredSites) { site in
+                            siteRow(site)
+                        }
                     }
                 }
                 .padding(16)
@@ -217,6 +221,163 @@ struct SitePingView: View {
             if coordinator.sitePingResults.isEmpty && !coordinator.isCheckingSites {
                 coordinator.checkAllSites()
             }
+            if coordinator.dnsLeakReport.verdict == .idle && !coordinator.isTestingDNSLeak {
+                coordinator.runDNSLeakTest()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var dnsLeakCard: some View {
+        let report = coordinator.dnsLeakReport
+        let accent = dnsVerdictColor(report.verdict)
+
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: dnsVerdictIcon(report.verdict))
+                    .font(.title3)
+                    .foregroundColor(accent)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 8) {
+                        Text(l10n.t("تست واقعی نشتی DNS (خارجی)", "Real External DNS Leak Test"))
+                            .font(.headline)
+                        Text(dnsVerdictBadge(report.verdict))
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2)
+                            .background(accent.opacity(0.16))
+                            .foregroundColor(accent)
+                            .cornerRadius(6)
+                    }
+
+                    let summary = coordinator.settings.language == .persian ? report.summaryFA : report.summaryEN
+                    if !summary.isEmpty {
+                        Text(summary)
+                            .font(.caption)
+                            .foregroundColor(report.verdict == .leaking ? .red : .secondary)
+                    } else if case .error(let msg) = report.verdict {
+                        Text(msg)
+                            .font(.caption)
+                            .foregroundColor(.red)
+                    } else {
+                        Text(l10n.t("بررسی می‌کند درخواست‌های DNS مک دقیقاً از کدام سرور و کشور پاسخ می‌گیرند.", "Checks which external DNS resolvers and countries actually handle your macOS DNS queries."))
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                }
+
+                Spacer()
+
+                Button {
+                    coordinator.runDNSLeakTest()
+                } label: {
+                    HStack(spacing: 6) {
+                        if coordinator.isTestingDNSLeak {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Image(systemName: "shield.lefthalf.filled.badge.checkmark")
+                        }
+                        Text(coordinator.isTestingDNSLeak
+                             ? l10n.t("در حال تست...", "Testing...")
+                             : l10n.t("تست نشتی DNS", "Test DNS Leak"))
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(report.verdict == .leaking ? .red : .accentColor)
+                .disabled(coordinator.isTestingDNSLeak)
+            }
+
+            if !report.resolvers.isEmpty {
+                Divider()
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(l10n.t("سرورهای DNS خروجی شناسایی‌شده (\(report.resolvers.count)):", "Detected External DNS Resolvers (\(report.resolvers.count)):"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.secondary)
+
+                    ForEach(report.resolvers) { res in
+                        HStack(spacing: 8) {
+                            Text(res.flag.isEmpty ? "🌐" : res.flag)
+                            Text(res.ip)
+                                .font(.caption.monospaced().weight(.semibold))
+                            if !res.countryName.isEmpty {
+                                Text("• \(res.countryName)")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                            Spacer()
+                            if !res.org.isEmpty {
+                                Text(res.org)
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color(nsColor: .windowBackgroundColor).opacity(0.7))
+                        .cornerRadius(6)
+                    }
+                }
+            }
+
+            HStack(spacing: 16) {
+                Toggle(
+                    l10n.t("تست خودکار نشتی DNS با تغییر IP", "Auto-test DNS leak on IP change"),
+                    isOn: $coordinator.settings.autoCheckDNSLeakOnIPChange
+                )
+                .toggleStyle(.checkbox)
+                .font(.caption)
+
+                Toggle(
+                    l10n.t("اجرای کیل سوییچ در صورت نشتی قطعی DNS", "Trigger Kill Switch on confirmed DNS leak"),
+                    isOn: $coordinator.settings.triggerOnExternalDNSLeak
+                )
+                .toggleStyle(.checkbox)
+                .font(.caption)
+
+                Spacer()
+            }
+        }
+        .padding(14)
+        .background(Color(nsColor: .controlBackgroundColor))
+        .cornerRadius(12)
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(accent.opacity(report.verdict == .leaking ? 0.7 : 0.3), lineWidth: report.verdict == .leaking ? 1.5 : 1)
+        )
+    }
+
+    private func dnsVerdictColor(_ verdict: DNSLeakVerdict) -> Color {
+        switch verdict {
+        case .idle: return .gray
+        case .testing: return .blue
+        case .safe: return .green
+        case .warning: return .orange
+        case .leaking, .error: return .red
+        }
+    }
+
+    private func dnsVerdictIcon(_ verdict: DNSLeakVerdict) -> String {
+        switch verdict {
+        case .idle: return "shield"
+        case .testing: return "arrow.triangle.2.circlepath"
+        case .safe: return "checkmark.shield.fill"
+        case .warning: return "exclamationmark.triangle.fill"
+        case .leaking: return "exclamationmark.shield.fill"
+        case .error: return "xmark.octagon.fill"
+        }
+    }
+
+    private func dnsVerdictBadge(_ verdict: DNSLeakVerdict) -> String {
+        switch verdict {
+        case .idle: return l10n.t("تست نشده", "Not Tested")
+        case .testing: return l10n.t("در حال بررسی...", "Testing...")
+        case .safe: return l10n.t("امن — بدون نشتی", "Safe — No Leak")
+        case .warning: return l10n.t("احتمال نشتی", "Possible Leak")
+        case .leaking: return l10n.t("نشتی DNS!", "DNS LEAK!")
+        case .error: return l10n.t("خطا", "Error")
         }
     }
 

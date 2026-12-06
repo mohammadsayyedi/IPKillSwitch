@@ -2,11 +2,11 @@ import Foundation
 
 enum AppInfo {
     static var version: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.2.0"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.3.0"
     }
 
     static var build: String {
-        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "8"
+        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "9"
     }
 
     static var fullVersion: String {
@@ -235,9 +235,11 @@ struct AppSettings: Codable, Equatable {
     var menuBarDisplayStyle: MenuBarDisplayStyle = .flagAndIP
     var language: AppLanguage = .persian
 
-    // Site Reachability / Ping
+    // Site Reachability / Ping & External DNS Leak Test
     var pingSites: [PingSiteTarget] = PingSiteTarget.defaults
     var autoCheckSitesOnIPChange: Bool = true
+    var autoCheckDNSLeakOnIPChange: Bool = true
+    var triggerOnExternalDNSLeak: Bool = false
 
     init() {}
 
@@ -273,6 +275,8 @@ struct AppSettings: Codable, Equatable {
         language = try c.decodeIfPresent(AppLanguage.self, forKey: .language) ?? .persian
         pingSites = try c.decodeIfPresent([PingSiteTarget].self, forKey: .pingSites) ?? PingSiteTarget.defaults
         autoCheckSitesOnIPChange = try c.decodeIfPresent(Bool.self, forKey: .autoCheckSitesOnIPChange) ?? true
+        autoCheckDNSLeakOnIPChange = try c.decodeIfPresent(Bool.self, forKey: .autoCheckDNSLeakOnIPChange) ?? true
+        triggerOnExternalDNSLeak = try c.decodeIfPresent(Bool.self, forKey: .triggerOnExternalDNSLeak) ?? false
     }
 }
 
