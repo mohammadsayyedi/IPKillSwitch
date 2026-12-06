@@ -2,6 +2,7 @@ import SwiftUI
 
 enum DashboardTab: String, CaseIterable, Identifiable {
     case overview
+    case sites
     case traffic
     case archive
     case settings
@@ -43,6 +44,8 @@ struct DashboardView: View {
                 Picker("", selection: $ui.selectedTab) {
                     Label(l10n.t("وضعیت", "Status"), systemImage: "shield.lefthalf.filled")
                         .tag(DashboardTab.overview)
+                    Label(l10n.t("پینگ سایت‌ها", "Site Ping"), systemImage: "antenna.radiowaves.left.and.right")
+                        .tag(DashboardTab.sites)
                     Label(l10n.t("ترافیک", "Traffic"), systemImage: "chart.xyaxis.line")
                         .tag(DashboardTab.traffic)
                     Label(l10n.t("آرشیو IP", "IP Archive"), systemImage: "clock.arrow.circlepath")
@@ -51,7 +54,7 @@ struct DashboardView: View {
                         .tag(DashboardTab.settings)
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 410)
+                .frame(width: 500)
 
                 Spacer()
 
@@ -83,6 +86,8 @@ struct DashboardView: View {
                 switch ui.selectedTab {
                 case .overview:
                     overviewContent
+                case .sites:
+                    SitePingView(coordinator: coordinator)
                 case .traffic:
                     TrafficView(coordinator: coordinator)
                 case .archive:
@@ -93,7 +98,7 @@ struct DashboardView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(minWidth: 760, minHeight: 540)
+        .frame(minWidth: 840, minHeight: 540)
         .environment(\.layoutDirection, coordinator.settings.language.isRTL ? .rightToLeft : .leftToRight)
     }
 

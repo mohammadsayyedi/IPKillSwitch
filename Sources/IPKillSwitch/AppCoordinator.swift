@@ -34,6 +34,8 @@ final class AppCoordinator: ObservableObject {
     @Published var isSettingsUnlocked: Bool = false
     @Published var traffic: TrafficSnapshot = TrafficSnapshot()
     @Published var speedHistory: [SpeedSample] = []
+    @Published var sitePingResults: [UUID: SitePingResult] = [:]
+    @Published var isCheckingSites: Bool = false
 
     var dataFolderPath: String { appSupportURL.path }
 
@@ -42,6 +44,8 @@ final class AppCoordinator: ObservableObject {
     private let launchAgent = LaunchAgentManager()
     private let widgetController = DesktopWidgetController()
     private let trafficMonitor = TrafficMonitor()
+    private let sitePingMonitor = SitePingMonitor()
+    private var sitePingTask: Task<Void, Never>?
     private let pathMonitor = NWPathMonitor()
     private let monitorQueue = DispatchQueue(label: "com.ipkillswitch.pathmonitor", qos: .userInitiated)
     private var pollingTask: Task<Void, Never>?
@@ -92,6 +96,7 @@ final class AppCoordinator: ObservableObject {
         pathMonitor.cancel()
         pollingTask?.cancel()
         trafficTask?.cancel()
+        sitePingTask?.cancel()
         if let wakeObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
         }
@@ -256,6 +261,9 @@ final class AppCoordinator: ObservableObject {
                 appendArchive(eventType: .manualCheck, previousPublicIP: oldIP == newIP ? nil : oldIP, triggered: false, actions: [], note: nil)
             } else if oldIP != "—" && oldIP != newIP {
                 appendArchive(eventType: .publicIPChanged, previousPublicIP: oldIP, triggered: false, actions: [], note: nil)
+                if settings.autoCheckSitesOnIPChange && !firewallCurrentlyBlocked {
+                    checkAllSites()
+                }
             } else if previousSnapshot.wifiSSID != "—" && previousSnapshot.wifiSSID != localInfo.wifiSSID {
                 appendArchive(eventType: .wifiChanged, previousPublicIP: nil, triggered: false, actions: [], note: "\(previousSnapshot.wifiSSID) → \(localInfo.wifiSSID)")
             } else if previousSnapshot.gatewayIP != "—" && localInfo.gatewayIP != "—" && previousSnapshot.gatewayIP != localInfo.gatewayIP {
@@ -750,6 +758,69 @@ final class AppCoordinator: ObservableObject {
         } catch {
             lastError = l10n.t("فایل بکاپ معتبر نیست: \(error.localizedDescription)", "Invalid backup file: \(error.localizedDescription)")
         }
+    }
+
+    // MARK: - Site Reachability / Ping
+
+    func checkAllSites() {
+        sitePingTask?.cancel()
+        let sites = settings.pingSites
+        let ip = snapshot.publicIP
+        isCheckingSites = true
+        for site in sites {
+            sitePingResults[site.id] = SitePingResult(id: site.id, status: .checking, checkedAt: nil, checkedWithIP: ip)
+        }
+
+        sitePingTask = Task { [weak self] in
+            guard let self else { return }
+            let monitor = self.sitePingMonitor
+            await withTaskGroup(of: SitePingResult.self) { group in
+                for site in sites {
+                    group.addTask {
+                        await monitor.checkSite(site, currentIP: ip)
+                    }
+                }
+                for await result in group {
+                    if Task.isCancelled { break }
+                    self.sitePingResults[result.id] = result
+                }
+            }
+            if !Task.isCancelled {
+                self.isCheckingSites = false
+            }
+        }
+    }
+
+    func checkSingleSite(_ site: PingSiteTarget) {
+        let ip = snapshot.publicIP
+        sitePingResults[site.id] = SitePingResult(id: site.id, status: .checking, checkedAt: nil, checkedWithIP: ip)
+        Task { [weak self] in
+            guard let self else { return }
+            let res = await self.sitePingMonitor.checkSite(site, currentIP: ip)
+            self.sitePingResults[res.id] = res
+        }
+    }
+
+    func addPingSite(name: String, urlString: String, category: SiteCategory) {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let normalized = (trimmed.lowercased().hasPrefix("http://") || trimmed.lowercased().hasPrefix("https://"))
+            ? trimmed
+            : "https://\(trimmed)"
+        let target = PingSiteTarget(name: name, urlString: normalized, category: category)
+        settings.pingSites.append(target)
+        checkSingleSite(target)
+    }
+
+    func removePingSite(_ site: PingSiteTarget) {
+        settings.pingSites.removeAll { $0.id == site.id }
+        sitePingResults.removeValue(forKey: site.id)
+    }
+
+    func resetDefaultPingSites() {
+        settings.pingSites = PingSiteTarget.defaults
+        sitePingResults.removeAll()
+        checkAllSites()
     }
 
     // MARK: - Persistence

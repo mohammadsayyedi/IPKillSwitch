@@ -22,7 +22,8 @@ Built with Swift and SwiftUI, designed to run quietly in the macOS menu bar and 
 - **Wi-Fi Power-Off & App Force-Quit**: Instantly turns off the Wi-Fi adapter and force-quits selected running applications.
 - **Touch ID / Biometric Lock**: Optionally requires Touch ID, Apple Watch, or macOS password (`LocalAuthentication`) to restore network access, disarm protection, or modify settings.
 
-### Menu Bar, Desktop Widget & Traffic Monitor
+### Menu Bar, Desktop Widget, Site Ping & Traffic Monitor
+- **Site Reachability / Ping Checker**: Tests customizable lists of Iranian (Digikala, Snapp, Divar, Torob, Aparat, Shaparak, Bank Mellat) and Global (Google, GitHub, Telegram, YouTube, ChatGPT) websites to instantly see which sites are open, geo-blocked (`403`/`451`), or unreachable from your current IP—with latency in `ms` and optional auto-check on IP change.
 - **Live Menu Bar Status**: Displays country flag and/or public IP directly in the macOS menu bar (4 display modes: Flag + IP, Flag Only, IP Only, Icon Only) and switches to `LOCKED` when triggered.
 - **Native Desktop Widget**: Glassy, draggable desktop widget displaying live flag, IP, Wi-Fi, Gateway, DNS, and VPN status with one-click Lock/Restore—supports Desktop-level and Always-on-Top floating modes.
 - **Per-App Network Traffic Monitor**: Live download/upload speed and session totals categorized by Browsers, Messengers, Runners & Dev tools, and Other apps.
@@ -47,7 +48,7 @@ Built with Swift and SwiftUI, designed to run quietly in the macOS menu bar and 
 
 ### Option 1: Download Prebuilt Release (Recommended)
 
-1. Download `IPKillSwitch-v2.1.0-macOS-arm64.zip` from the [Releases](https://github.com/mohammadsayyedi/IPKillSwitch/releases) page.
+1. Download `IPKillSwitch-v2.2.0-macOS-arm64.zip` from the [Releases](https://github.com/mohammadsayyedi/IPKillSwitch/releases) page.
 2. Unzip and move `IPKillSwitch.app` to `/Applications/`.
 3. Since the binary is ad-hoc signed, remove the macOS quarantine attribute before first launch if prompted by Gatekeeper:
    ```bash
@@ -92,6 +93,7 @@ IPKillSwitch/
     ├── AppCoordinator.swift
     ├── KillSwitchEngine.swift
     ├── NetworkInspector.swift
+    ├── SitePingMonitor.swift
     ├── TrafficMonitor.swift
     ├── BiometricAuth.swift
     ├── LaunchAgentManager.swift
@@ -100,6 +102,7 @@ IPKillSwitch/
     ├── DashboardView.swift
     ├── DesktopWidgetView.swift
     ├── MenuBarView.swift
+    ├── SitePingView.swift
     ├── TrafficView.swift
     ├── SettingsView.swift
     └── ArchiveView.swift
