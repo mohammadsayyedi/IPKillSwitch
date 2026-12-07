@@ -125,13 +125,17 @@ struct ThreatMonitorView: View {
                 Button {
                     Task { await appState.performConnectionScan() }
                 } label: {
-                    if appState.isScanning {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Image(systemName: "arrow.clockwise")
+                    HStack(spacing: 4) {
+                        if appState.isScanning {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                        Text("Scan")
                     }
                 }
                 .controlSize(.small)
+                .disabled(appState.isScanning)
                 .help("Scan outbound connections now")
             }
             .padding(.horizontal, 16)

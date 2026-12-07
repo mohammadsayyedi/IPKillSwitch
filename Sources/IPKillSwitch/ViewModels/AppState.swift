@@ -31,6 +31,8 @@ final class AppState: ObservableObject {
     @Published var publicIPInfo: PublicIPInfo? = nil
     @Published var vpnInterfaces: [VPNInterfaceInfo] = []
     @Published var isCheckingIP: Bool = false
+    @Published var lastIPCheckDate: Date? = nil
+    @Published var ipCheckError: String? = nil
 
     // Threat Monitor State
     @Published var connections: [NetworkConnection] = []
@@ -174,10 +176,16 @@ final class AppState: ObservableObject {
     }
 
     func refreshNetworkStatus() async {
+        guard !isCheckingIP else { return }
         vpnInterfaces = NetworkMonitorService.detectVPNInterfaces()
         isCheckingIP = true
+        ipCheckError = nil
+        defer {
+            isCheckingIP = false
+            lastIPCheckDate = Date()
+        }
+
         let ipInfo = await NetworkMonitorService.fetchPublicIP()
-        isCheckingIP = false
 
         if let info = ipInfo {
             let previousIP = publicIPInfo?.ip
@@ -185,6 +193,8 @@ final class AppState: ObservableObject {
             if let prev = previousIP, prev != info.ip {
                 addLog(.warning, category: "Network", message: "Public IP changed from \(prev) to \(info.ip) (\(info.locationSummary)).")
             }
+        } else {
+            ipCheckError = killSwitchActive ? "Blocked by Kill Switch" : "Could not reach IP lookup servers"
         }
 
         await evaluateAutoKillSwitch()

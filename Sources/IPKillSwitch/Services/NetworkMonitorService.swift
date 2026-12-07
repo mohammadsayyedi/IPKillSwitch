@@ -4,39 +4,77 @@ import Darwin
 actor NetworkMonitorService {
     private let signatureInspector = SignatureInspector()
     private var dnsCache: [String: String] = [:]
+    private var dnsInFlight: Set<String> = []
     private var beaconTracker: [String: Int] = [:] // "\(pid)-\(remoteIP)" -> seen count
 
     /// Scans active outbound TCP/UDP connections on macOS with process, bytes, signature, and threat analysis.
+    /// Designed to complete in < 1 second by parallelizing signature checks and resolving DNS asynchronously.
     func scanConnections(
         trustedProcesses: Set<String>,
         threatFeedIPs: Set<String>,
         blockedIPs: Set<String>
     ) async -> [NetworkConnection] {
-        async let lsofTask = ShellRunner.run("/usr/sbin/lsof", arguments: ["-i", "-n", "-P", "-F", "pcLnPT"], timeout: 6.0)
+        async let lsofTask = ShellRunner.run("/usr/sbin/lsof", arguments: ["-i", "-n", "-P", "-F", "pcLnPT"], timeout: 5.0)
         async let nettopTask = fetchProcessTraffic()
 
         let lsofResult = await lsofTask
         let trafficByPID = await nettopTask
 
         let rawEntries = parseLsofOutput(lsofResult.stdout)
-        var results: [NetworkConnection] = []
-        var seenIDs = Set<String>()
-        let now = Date()
 
+        // Deduplicate entries first
+        var uniqueEntries: [RawLsofEntry] = []
+        var seenIDs = Set<String>()
         for entry in rawEntries {
             let connID = "\(entry.pid)-\(entry.proto)-\(entry.remoteIP):\(entry.remotePort)"
-            guard !seenIDs.contains(connID) else { continue }
-            seenIDs.insert(connID)
+            if seenIDs.insert(connID).inserted {
+                uniqueEntries.append(entry)
+            }
+        }
 
-            let execPath = await signatureInspector.inspectPath(for: entry.pid, fallbackName: entry.command)
-            let sigStatus = await signatureInspector.signatureStatus(for: execPath)
+        // Resolve executable paths quickly via proc_pidpath
+        var pathByPID: [Int32: String] = [:]
+        var uniquePaths = Set<String>()
+        for entry in uniqueEntries {
+            if pathByPID[entry.pid] == nil {
+                let path = await signatureInspector.inspectPath(for: entry.pid, fallbackName: entry.command)
+                pathByPID[entry.pid] = path
+                if path.hasPrefix("/") {
+                    uniquePaths.insert(path)
+                }
+            }
+        }
+
+        // Inspect code signatures concurrently for all unique paths
+        let inspector = self.signatureInspector
+        var sigByPath: [String: CodeSignatureStatus] = [:]
+        await withTaskGroup(of: (String, CodeSignatureStatus).self) { group in
+            for path in uniquePaths {
+                group.addTask {
+                    let status = await inspector.signatureStatus(for: path)
+                    return (path, status)
+                }
+            }
+            for await (path, status) in group {
+                sigByPath[path] = status
+            }
+        }
+
+        var results: [NetworkConnection] = []
+        let now = Date()
+
+        for entry in uniqueEntries {
+            let connID = "\(entry.pid)-\(entry.proto)-\(entry.remoteIP):\(entry.remotePort)"
+            let execPath = pathByPID[entry.pid] ?? entry.command
+            let sigStatus = sigByPath[execPath] ?? .unknown
 
             let beaconKey = "\(entry.pid)-\(entry.remoteIP)"
             let count = (beaconTracker[beaconKey] ?? 0) + 1
             beaconTracker[beaconKey] = count
 
             let traffic = trafficByPID[entry.pid] ?? (bytesIn: 0, bytesOut: 0)
-            let hostname = await resolveHostnameCached(ip: entry.remoteIP)
+            // Non-blocking cached DNS lookup; kicks off background resolution if uncached
+            let hostname = getCachedHostnameOrResolveAsync(ip: entry.remoteIP)
 
             let assessment = ThreatAnalyzer.analyze(
                 processName: entry.command,
@@ -117,9 +155,7 @@ actor NetworkMonitorService {
             let local = parts[0]
             let remote = parts[1]
 
-            // Parse IPv4 or [IPv6]:port
             guard let (remoteIP, remotePort) = parseHostPort(remote) else { return }
-            // Skip pure loopback listeners unless interesting
             entries.append(RawLsofEntry(
                 pid: currentPID,
                 command: currentCmd,
@@ -146,10 +182,8 @@ actor NetworkMonitorService {
             case "L":
                 currentUser = value
             case "P":
-                // New file descriptor starts or protocol field
                 currentProto = value
             case "n":
-                // Flush previous socket if another 'n' appears under same PID
                 if !currentName.isEmpty {
                     flushSocketIfValid()
                     currentState = ""
@@ -170,7 +204,6 @@ actor NetworkMonitorService {
     private func parseHostPort(_ endpoint: String) -> (String, Int)? {
         let trimmed = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.hasPrefix("[") {
-            // IPv6: [2606:4700::1]:443
             guard let closeIdx = trimmed.firstIndex(of: "]") else { return nil }
             let ip = String(trimmed[trimmed.index(after: trimmed.startIndex)..<closeIdx])
             let afterBracket = trimmed[trimmed.index(after: closeIdx)...]
@@ -190,7 +223,7 @@ actor NetworkMonitorService {
         let result = await ShellRunner.run(
             "/usr/bin/nettop",
             arguments: ["-P", "-L", "1", "-J", "bytes_in,bytes_out", "-x"],
-            timeout: 5.0
+            timeout: 4.0
         )
         guard result.exitCode == 0 else { return [:] }
 
@@ -198,7 +231,6 @@ actor NetworkMonitorService {
         for line in result.stdout.split(separator: "\n", omittingEmptySubsequences: true) {
             let cols = line.split(separator: ",", omittingEmptySubsequences: false)
             guard cols.count >= 3 else { continue }
-            // First column format: "ProcessName.1234"
             let procField = String(cols[0])
             guard let dotIdx = procField.lastIndex(of: "."),
                   let pid = Int32(procField[procField.index(after: dotIdx)...]) else {
@@ -211,7 +243,8 @@ actor NetworkMonitorService {
         return map
     }
 
-    private func resolveHostnameCached(ip: String) async -> String? {
+    /// Returns cached reverse DNS immediately and triggers a background lookup if not yet cached.
+    private func getCachedHostnameOrResolveAsync(ip: String) -> String? {
         if let cached = dnsCache[ip] {
             return cached.isEmpty ? nil : cached
         }
@@ -219,38 +252,42 @@ actor NetworkMonitorService {
             dnsCache[ip] = ""
             return nil
         }
-        // Perform non-blocking reverse DNS with short timeout fallback
-        let resolved: String? = await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .utility).async {
-                var hints = addrinfo()
-                hints.ai_flags = AI_NUMERICHOST
-                hints.ai_family = AF_UNSPEC
-                var res: UnsafeMutablePointer<addrinfo>?
-                guard getaddrinfo(ip, nil, &hints, &res) == 0, let addrInfo = res else {
-                    continuation.resume(returning: nil)
-                    return
-                }
-                defer { freeaddrinfo(res) }
-
-                var hostBuffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-                let status = getnameinfo(
-                    addrInfo.pointee.ai_addr,
-                    addrInfo.pointee.ai_addrlen,
-                    &hostBuffer,
-                    socklen_t(hostBuffer.count),
-                    nil,
-                    0,
-                    NI_NAMEREQD
-                )
-                if status == 0 {
-                    continuation.resume(returning: String(cString: hostBuffer))
-                } else {
-                    continuation.resume(returning: nil)
-                }
+        if !dnsInFlight.contains(ip) {
+            dnsInFlight.insert(ip)
+            Task.detached(priority: .utility) { [weak self] in
+                let resolved = Self.blockingReverseDNS(ip: ip)
+                await self?.storeDNSResult(ip: ip, hostname: resolved)
             }
         }
-        dnsCache[ip] = resolved ?? ""
-        return resolved
+        return nil
+    }
+
+    private func storeDNSResult(ip: String, hostname: String?) {
+        dnsCache[ip] = hostname ?? ""
+        dnsInFlight.remove(ip)
+    }
+
+    nonisolated private static func blockingReverseDNS(ip: String) -> String? {
+        var hints = addrinfo()
+        hints.ai_flags = AI_NUMERICHOST
+        hints.ai_family = AF_UNSPEC
+        var res: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(ip, nil, &hints, &res) == 0, let addrInfo = res else {
+            return nil
+        }
+        defer { freeaddrinfo(res) }
+
+        var hostBuffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+        let status = getnameinfo(
+            addrInfo.pointee.ai_addr,
+            addrInfo.pointee.ai_addrlen,
+            &hostBuffer,
+            socklen_t(hostBuffer.count),
+            nil,
+            0,
+            NI_NAMEREQD
+        )
+        return status == 0 ? String(cString: hostBuffer) : nil
     }
 
     /// Detects active VPN tunnel interfaces (utun, ipsec, ppp, wg) with assigned IP addresses.
@@ -285,15 +322,16 @@ actor NetworkMonitorService {
         return interfaces
     }
 
-    /// Fetches current public IP and ISP/location info.
+    /// Fetches current public IP and ISP/location info with fast multi-provider fallback.
     nonisolated static func fetchPublicIP() async -> PublicIPInfo? {
-        guard let url = URL(string: "https://ipinfo.io/json") else { return nil }
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 5.0
-        do {
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return nil }
-            if let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+        // Provider 1: ipinfo.io (gives IP + city/country/org)
+        if let url = URL(string: "https://ipinfo.io/json") {
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 3.5
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            if let (data, response) = try? await URLSession.shared.data(for: request),
+               let http = response as? HTTPURLResponse, http.statusCode == 200,
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                let ip = json["ip"] as? String {
                 return PublicIPInfo(
                     ip: ip,
@@ -303,18 +341,32 @@ actor NetworkMonitorService {
                     org: json["org"] as? String ?? ""
                 )
             }
-        } catch {
-            // Fallback to ipify
-            if let fallbackURL = URL(string: "https://api.ipify.org?format=json") {
-                var req = URLRequest(url: fallbackURL)
-                req.timeoutInterval = 4.0
-                if let (data, _) = try? await URLSession.shared.data(for: req),
-                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                   let ip = json["ip"] as? String {
-                    return PublicIPInfo(ip: ip, city: "", region: "", country: "", org: "")
-                }
+        }
+
+        // Provider 2: api.ipify.org
+        if let url = URL(string: "https://api.ipify.org?format=json") {
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 3.0
+            req.cachePolicy = .reloadIgnoringLocalCacheData
+            if let (data, _) = try? await URLSession.shared.data(for: req),
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let ip = json["ip"] as? String {
+                return PublicIPInfo(ip: ip, city: "", region: "", country: "", org: "")
             }
         }
+
+        // Provider 3: icanhazip.com
+        if let url = URL(string: "https://icanhazip.com") {
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 3.0
+            req.cachePolicy = .reloadIgnoringLocalCacheData
+            if let (data, _) = try? await URLSession.shared.data(for: req),
+               let ip = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               FirewallManager.isValidIP(ip) {
+                return PublicIPInfo(ip: ip, city: "", region: "", country: "", org: "")
+            }
+        }
+
         return nil
     }
 }

@@ -117,6 +117,15 @@ struct KillSwitchView: View {
                                     .foregroundColor(.secondary)
                                     .lineLimit(1)
                             }
+                            if let checkedAt = appState.lastIPCheckDate {
+                                Text("Updated: \(checkedAt, style: .time)")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                            }
+                        } else if let err = appState.ipCheckError {
+                            Text(err)
+                                .font(.subheadline)
+                                .foregroundColor(.orange)
                         } else {
                             Text(appState.killSwitchActive ? "Blocked (Offline)" : "Fetching IP...")
                                 .font(.subheadline)
