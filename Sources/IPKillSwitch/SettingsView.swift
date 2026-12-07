@@ -322,6 +322,18 @@ struct SettingsView: View {
                                     .foregroundColor(.secondary)
                             }
                         }
+
+                        Divider()
+
+                        Toggle(isOn: $coordinator.settings.triggerOnSystemProxyChange) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(l10n.t("تغییر یا قطع پروکسی سیستم (SOCKS5 / HTTP)", "System Proxy Change / Drop (SOCKS5 / HTTP)"))
+                                    .fontWeight(.medium)
+                                Text(l10n.t("مناسب V2Ray / Clash / Sing-box بدون TUN — تغییر پورت یا خاموش شدن پروکسی مک را تشخیص می‌دهد", "For non-TUN V2Ray/Clash/Sing-box — triggers if macOS system proxy drops or changes port"))
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                        }
                     }
                 }
 
@@ -459,6 +471,56 @@ struct SettingsView: View {
                             l10n.t("پخش صدای هشدار و نوتیفیکیشن مک", "Alert Sound & macOS Notification"),
                             isOn: $coordinator.settings.actionSoundAndNotification
                         )
+
+                        Divider()
+
+                        Toggle(isOn: $coordinator.settings.smartAutoRestore) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(l10n.t("بازگردانی خودکار هوشمند (Smart Auto-Restore)", "Smart Auto-Restore"))
+                                    .fontWeight(.medium)
+                                Text(l10n.t("وقتی پس از قطع شدن، دوباره VPN یا پروکسی امن وصل شد، فایروال را خودکار باز و محافظت را دوباره فعال می‌کند", "Automatically restores firewall & re-arms protection when VPN/Proxy or trusted IP returns"))
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+
+                        Toggle(isOn: $coordinator.settings.relaunchKilledAppsOnRestore) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(l10n.t("اجرای مجدد برنامه‌های بسته‌شده هنگام بازگردانی", "Relaunch Force-Quit Apps on Restore"))
+                                    .fontWeight(.medium)
+                                Text(l10n.t("اپ‌هایی که هنگام کیل سوییچ بسته شدند، پس از بازگردانی اینترنت دوباره باز می‌شوند", "Automatically reopens apps that were force-quit when network is restored"))
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                    }
+                }
+
+                // MARK: - Monitor-Only Alerts Section
+                sectionCard(
+                    title: l10n.t("حالت فقط هشدار (Monitor-Only Alerts)", "Monitor-Only IP Change Alerts"),
+                    icon: "bell.badge.fill",
+                    color: .orange
+                ) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Toggle(isOn: $coordinator.settings.monitorOnlyIPAlerts) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(l10n.t("هشدار بصری و نوتیفیکیشن هنگام تغییر IP یا کشور (حتی در حالت غیرمسلح)", "Visual Banner & Notification on IP/Country Change (even when Disarmed)"))
+                                    .fontWeight(.medium)
+                                Text(l10n.t("بدون قطع کردن اینترنت، هر زمان IP یا کشور تغییر کرد یک بنر واضح در بالای برنامه و نوتیفیکیشن نمایش می‌دهد", "Shows a prominent banner and macOS notification whenever your IP or country changes without cutting internet"))
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+
+                        if coordinator.settings.monitorOnlyIPAlerts {
+                            Toggle(
+                                l10n.t("پخش صدای هشدار هنگام تغییر IP / کشور", "Play Alert Sound on IP / Country Change"),
+                                isOn: $coordinator.settings.monitorOnlyPlaySound
+                            )
+                            .font(.caption)
+                            .padding(.leading, 22)
+                        }
                     }
                 }
 
@@ -607,6 +669,117 @@ struct SettingsView: View {
                                 Label(l10n.t("بازیابی تنظیمات (Import)", "Import Settings Backup"), systemImage: "square.and.arrow.down")
                             }
                             .buttonStyle(.bordered)
+                        }
+                    }
+                }
+
+                // MARK: - GitHub Releases Update Checker Section
+                sectionCard(
+                    title: l10n.t("بروزرسانی برنامه (GitHub Releases)", "App Updates (GitHub Releases)"),
+                    icon: "arrow.triangle.2.circlepath.circle.fill",
+                    color: .blue
+                ) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text(l10n.t("نسخه فعلی نصب‌شده:", "Installed Version:"))
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                            Text(AppInfo.fullVersion)
+                                .font(.caption.monospaced().weight(.semibold))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(Color.secondary.opacity(0.15))
+                                .cornerRadius(5)
+                                .environment(\.layoutDirection, .leftToRight)
+                            Spacer()
+                            Button {
+                                coordinator.checkForUpdates(userInitiated: true)
+                            } label: {
+                                if case .checking = coordinator.updateState {
+                                    HStack(spacing: 6) {
+                                        ProgressView().controlSize(.small)
+                                        Text(l10n.t("در حال بررسی...", "Checking..."))
+                                    }
+                                } else {
+                                    Label(l10n.t("بررسی نسخه جدید", "Check for Updates"), systemImage: "arrow.clockwise")
+                                }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(coordinator.updateState == .checking)
+                        }
+
+                        Toggle(
+                            l10n.t("بررسی خودکار نسخه جدید هنگام اجرای برنامه", "Check for updates automatically on launch"),
+                            isOn: $coordinator.settings.autoCheckUpdatesOnLaunch
+                        )
+                        .font(.caption)
+
+                        switch coordinator.updateState {
+                        case .idle:
+                            EmptyView()
+                        case .checking:
+                            EmptyView()
+                        case .upToDate(let checkedAt):
+                            HStack(spacing: 6) {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundColor(.green)
+                                Text(l10n.t("برنامه به‌روز است (آخرین بررسی: ", "You are up to date (last checked: "))
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                + Text(checkedAt, style: .time)
+                                    .font(.caption.monospaced())
+                                    .foregroundColor(.secondary)
+                                + Text(")")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                        case .updateAvailable(let info):
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "sparkles")
+                                        .foregroundColor(.green)
+                                    Text(l10n.t("نسخه جدید منتشر شده است: v\(info.version)", "New version available: v\(info.version)"))
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundColor(.green)
+                                    Spacer()
+                                }
+                                if !info.notes.isEmpty {
+                                    Text(info.notes)
+                                        .font(.caption)
+                                        .foregroundColor(.secondary)
+                                        .lineLimit(4)
+                                }
+                                HStack(spacing: 8) {
+                                    Button {
+                                        coordinator.downloadLatestRelease()
+                                    } label: {
+                                        Label(l10n.t("دانلود نسخه جدید", "Download Update"), systemImage: "arrow.down.circle.fill")
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .tint(.green)
+                                    .controlSize(.small)
+
+                                    Button {
+                                        coordinator.openReleasePage()
+                                    } label: {
+                                        Label(l10n.t("صفحه GitHub", "View on GitHub"), systemImage: "safari")
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                }
+                            }
+                            .padding(10)
+                            .background(Color.green.opacity(0.10))
+                            .cornerRadius(8)
+                        case .error(let msg):
+                            HStack(spacing: 6) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundColor(.orange)
+                                Text(l10n.t("خطا در بررسی آپدیت: \(msg)", "Update check failed: \(msg)"))
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
                         }
                     }
                 }

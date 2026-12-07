@@ -19,6 +19,9 @@ final class AppCoordinator: ObservableObject {
             if oldValue.checkIntervalSeconds != settings.checkIntervalSeconds {
                 restartPollingTimer()
             }
+            if oldValue.pingStabilityHost != settings.pingStabilityHost {
+                resetPingStabilityStats()
+            }
         }
     }
     @Published var archive: [IPArchiveEntry] = []
@@ -34,10 +37,16 @@ final class AppCoordinator: ObservableObject {
     @Published var isSettingsUnlocked: Bool = false
     @Published var traffic: TrafficSnapshot = TrafficSnapshot()
     @Published var speedHistory: [SpeedSample] = []
+    @Published var pingStabilityHistory: [PingStabilitySample] = []
+    @Published var pingStabilityStats: PingStabilityStats = .empty
     @Published var sitePingResults: [UUID: SitePingResult] = [:]
     @Published var isCheckingSites: Bool = false
     @Published var dnsLeakReport: DNSLeakReport = DNSLeakReport()
     @Published var isTestingDNSLeak: Bool = false
+    @Published var leakAuditReport: LeakAuditReport = LeakAuditReport()
+    @Published var updateState: UpdateCheckState = .idle
+    @Published var activeIPChangeBanner: IPChangeBanner? = nil
+    @Published var lastKilledAppURLs: [URL] = []
 
     var dataFolderPath: String { appSupportURL.path }
 
@@ -46,10 +55,17 @@ final class AppCoordinator: ObservableObject {
     private let launchAgent = LaunchAgentManager()
     private let widgetController = DesktopWidgetController()
     private let trafficMonitor = TrafficMonitor()
+    private let pingStabilityMonitor = PingStabilityMonitor()
     private let sitePingMonitor = SitePingMonitor()
     private let dnsLeakTester = DNSLeakTester()
+    private let leakAuditChecker = LeakAuditChecker()
+    private let updateChecker = UpdateChecker()
     private var sitePingTask: Task<Void, Never>?
     private var dnsLeakTask: Task<Void, Never>?
+    private var leakAuditTask: Task<Void, Never>?
+    private var pingStabilityTask: Task<Void, Never>?
+    private var pingTotalProbes: Int = 0
+    private var pingLostProbes: Int = 0
     private let pathMonitor = NWPathMonitor()
     private let monitorQueue = DispatchQueue(label: "com.ipkillswitch.pathmonitor", qos: .userInitiated)
     private var pollingTask: Task<Void, Never>?
@@ -100,8 +116,10 @@ final class AppCoordinator: ObservableObject {
         pathMonitor.cancel()
         pollingTask?.cancel()
         trafficTask?.cancel()
+        pingStabilityTask?.cancel()
         sitePingTask?.cancel()
         dnsLeakTask?.cancel()
+        leakAuditTask?.cancel()
         if let wakeObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
         }
@@ -129,12 +147,19 @@ final class AppCoordinator: ObservableObject {
 
         restartPollingTimer()
         startTrafficMonitorLoop()
+        startPingStabilityLoop()
 
         Task {
             await performCheck(isManual: false, triggeredByPathChange: false)
             if settings.autoArmOnLaunch && !didAutoArm && protectionState == .disarmed {
                 didAutoArm = true
                 armProtection()
+            }
+            if settings.autoCheckUpdatesOnLaunch {
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                if !Task.isCancelled {
+                    checkForUpdates(userInitiated: false)
+                }
             }
         }
     }
@@ -167,6 +192,44 @@ final class AppCoordinator: ObservableObject {
     func resetTrafficCounters() {
         trafficMonitor.resetSessionBaseline()
         speedHistory.removeAll()
+        resetPingStabilityStats()
+    }
+
+    private func startPingStabilityLoop() {
+        pingStabilityTask?.cancel()
+        pingStabilityTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { break }
+                if !self.firewallCurrentlyBlocked && !self.wifiCurrentlyTurnedOff {
+                    let host = self.settings.pingStabilityHost
+                    let sample = await Task.detached(priority: .utility) { [monitor = self.pingStabilityMonitor] in
+                        monitor.probe(host: host)
+                    }.value
+                    if Task.isCancelled { break }
+                    self.pingTotalProbes += 1
+                    if sample.isLost {
+                        self.pingLostProbes += 1
+                    }
+                    self.pingStabilityHistory.append(sample)
+                    if self.pingStabilityHistory.count > 120 {
+                        self.pingStabilityHistory.removeFirst(self.pingStabilityHistory.count - 120)
+                    }
+                    self.pingStabilityStats = PingStabilityStats.compute(
+                        samples: self.pingStabilityHistory,
+                        totalProbes: self.pingTotalProbes,
+                        lostProbes: self.pingLostProbes
+                    )
+                }
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+            }
+        }
+    }
+
+    func resetPingStabilityStats() {
+        pingStabilityHistory.removeAll()
+        pingTotalProbes = 0
+        pingLostProbes = 0
+        pingStabilityStats = .empty
     }
 
     private func restartPollingTimer() {
@@ -188,8 +251,30 @@ final class AppCoordinator: ObservableObject {
     }
 
     func performCheck(isManual: Bool, triggeredByPathChange: Bool) async {
-        // Don't spam checks while blocked; still update local info if manual
+        // When triggered, only evaluate Smart Auto-Restore if enabled (unless manual refresh)
         if protectionState == .triggered && !isManual {
+            if settings.smartAutoRestore, let baseline = baselineSnapshot {
+                let localInfo = await Task.detached(priority: .utility) { [inspector] in
+                    inspector.inspectLocalNetwork()
+                }.value
+                snapshot.vpnActive = localInfo.vpnActive
+                snapshot.vpnInterfaces = localInfo.vpnInterfaces
+                snapshot.systemProxy = localInfo.systemProxy
+                snapshot.wifiSSID = localInfo.wifiSSID
+                snapshot.localIP = localInfo.localIP
+
+                let vpnRecovered = baseline.vpnActive && localInfo.vpnActive
+                let proxyRecovered = baseline.systemProxy.isActive && localInfo.systemProxy.signature == baseline.systemProxy.signature
+                var ipRecovered = false
+                if !firewallCurrentlyBlocked && !wifiCurrentlyTurnedOff {
+                    if let currentIP = await inspector.fetchPublicIP() {
+                        ipRecovered = (currentIP == baseline.publicIP) || settings.trustedPublicIPs.contains(currentIP)
+                    }
+                }
+                if vpnRecovered || proxyRecovered || ipRecovered {
+                    performSmartAutoRestore()
+                }
+            }
             return
         }
 
@@ -211,6 +296,7 @@ final class AppCoordinator: ObservableObject {
         snapshot.wifiSSID = localInfo.wifiSSID
         snapshot.vpnActive = localInfo.vpnActive
         snapshot.vpnInterfaces = localInfo.vpnInterfaces
+        snapshot.systemProxy = localInfo.systemProxy
         snapshot.timestamp = Date()
 
         // 1. Instant local/Wi-Fi/VPN trigger evaluation BEFORE waiting for HTTP
@@ -225,6 +311,9 @@ final class AppCoordinator: ObservableObject {
         let fetchedPublicIP = await inspector.fetchPublicIP()
         if let newIP = fetchedPublicIP {
             let oldIP = snapshot.publicIP
+            let oldCountry = snapshot.country
+            let oldCountryCode = snapshot.countryCode
+            let ipDidChange = oldIP != "—" && oldIP != newIP
             snapshot.publicIP = newIP
 
             // Fetch Geo/ISP asynchronously without blocking kill switch
@@ -237,8 +326,27 @@ final class AppCoordinator: ObservableObject {
                             self.snapshot.country = geo.country
                             self.snapshot.countryCode = geo.countryCode
                             self.snapshot.city = geo.city
+                            self.snapshot.reputation = geo.reputation
                         }
                         self.enrichLatestArchiveEntry(for: newIP, geo: geo)
+
+                        // Enrich active monitor-only banner & alert if country changed
+                        if var banner = self.activeIPChangeBanner, banner.newIP == newIP {
+                            let prevCountryChanged = banner.countryChanged
+                            banner.newCountry = geo.country
+                            banner.newCountryCode = geo.countryCode
+                            banner.isp = geo.isp
+                            self.activeIPChangeBanner = banner
+
+                            if banner.countryChanged && !prevCountryChanged && self.settings.monitorOnlyIPAlerts && self.protectionState != .triggered {
+                                if self.settings.monitorOnlyPlaySound {
+                                    NSSound(named: NSSound.Name("Sosumi"))?.play()
+                                }
+                                let title = self.l10n.t("⚠️ تغییر کشور و IP!", "⚠️ Country & IP Changed!")
+                                let body = "\(banner.oldFlag) \(banner.oldCountry) (\(banner.oldIP)) → \(banner.newFlag) \(banner.newCountry) (\(banner.newIP))"
+                                self.engine.sendNotification(title: title, body: body)
+                            }
+                        }
                     }
                 }
             }
@@ -264,8 +372,12 @@ final class AppCoordinator: ObservableObject {
                 appendArchive(eventType: .initial, previousPublicIP: nil, triggered: false, actions: [], note: nil)
             } else if isManual {
                 appendArchive(eventType: .manualCheck, previousPublicIP: oldIP == newIP ? nil : oldIP, triggered: false, actions: [], note: nil)
-            } else if oldIP != "—" && oldIP != newIP {
+                if ipDidChange {
+                    emitMonitorOnlyIPAlert(oldIP: oldIP, newIP: newIP, oldCountry: oldCountry, oldCountryCode: oldCountryCode)
+                }
+            } else if ipDidChange {
                 appendArchive(eventType: .publicIPChanged, previousPublicIP: oldIP, triggered: false, actions: [], note: nil)
+                emitMonitorOnlyIPAlert(oldIP: oldIP, newIP: newIP, oldCountry: oldCountry, oldCountryCode: oldCountryCode)
                 if settings.autoCheckSitesOnIPChange && !firewallCurrentlyBlocked {
                     checkAllSites()
                 }
@@ -280,6 +392,8 @@ final class AppCoordinator: ObservableObject {
                 appendArchive(eventType: .dnsChanged, previousPublicIP: nil, triggered: false, actions: [], note: "DNS: \(previousSnapshot.dnsSummary) → \(localInfo.dnsServers.prefix(3).joined(separator: ", "))")
             } else if previousSnapshot.localIP != "—" && previousSnapshot.localIP != localInfo.localIP {
                 appendArchive(eventType: .localIPChanged, previousPublicIP: nil, triggered: false, actions: [], note: "\(previousSnapshot.localIP) → \(localInfo.localIP)")
+            } else if previousSnapshot.systemProxy.signature != localInfo.systemProxy.signature {
+                appendArchive(eventType: .proxyChanged, previousPublicIP: nil, triggered: false, actions: [], note: "Proxy: \(previousSnapshot.systemProxy.summary) → \(localInfo.systemProxy.summary)")
             } else if triggeredByPathChange && previousSnapshot.vpnActive && !localInfo.vpnActive {
                 appendArchive(eventType: .vpnDropped, previousPublicIP: nil, triggered: false, actions: [], note: nil)
             }
@@ -349,6 +463,15 @@ final class AppCoordinator: ObservableObject {
                 "VPN connection dropped (\(baseline.vpnInterfaces.joined(separator: ", ")))"
             )
             return (reason, .vpnDropped)
+        }
+
+        if settings.triggerOnSystemProxyChange,
+           baseline.systemProxy.signature != current.systemProxy.signature {
+            let reason = l10n.t(
+                "پروکسی سیستم تغییر کرد یا قطع شد (\(baseline.systemProxy.summary) → \(current.systemProxy.summary))",
+                "System Proxy changed/dropped (\(baseline.systemProxy.summary) → \(current.systemProxy.summary))"
+            )
+            return (reason, .proxyChanged)
         }
 
         return nil
@@ -475,6 +598,9 @@ final class AppCoordinator: ObservableObject {
                 self.lastActionsTaken = result.actionsTaken
                 self.firewallCurrentlyBlocked = result.firewallBlocked
                 self.wifiCurrentlyTurnedOff = result.wifiTurnedOff
+                if !result.killedAppURLs.isEmpty {
+                    self.lastKilledAppURLs = result.killedAppURLs
+                }
                 if !result.errors.isEmpty {
                     self.lastError = result.errors.joined(separator: " | ")
                 }
@@ -505,10 +631,11 @@ final class AppCoordinator: ObservableObject {
         }
     }
 
-    private func performRestoreNow() {
+    private func performRestoreNow(isAutoRestore: Bool = false) {
         let device = currentWiFiDevice
         let shouldRestorePF = firewallCurrentlyBlocked || strictVPNOnlyActive || settings.actionBlockFirewall
         let shouldRestoreWiFi = wifiCurrentlyTurnedOff || settings.actionTurnOffWiFi
+        let appsToRelaunch = settings.relaunchKilledAppsOnRestore ? lastKilledAppURLs : []
 
         Task.detached(priority: .userInitiated) { [engine] in
             let res = engine.restoreNetwork(
@@ -516,24 +643,49 @@ final class AppCoordinator: ObservableObject {
                 restoreFirewall: shouldRestorePF,
                 restoreWiFi: shouldRestoreWiFi
             )
+            var allActions = res.actions
+            if !appsToRelaunch.isEmpty {
+                let relaunched = await MainActor.run { engine.relaunchApps(appsToRelaunch) }
+                if !relaunched.isEmpty {
+                    allActions.append("Relaunched apps: \(relaunched.joined(separator: ", "))")
+                }
+            }
+            let finalActions = allActions
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 self.firewallCurrentlyBlocked = false
                 self.strictVPNOnlyActive = false
                 self.wifiCurrentlyTurnedOff = false
-                self.protectionState = .disarmed
-                self.baselineSnapshot = nil
-                self.lastTriggerReason = nil
-                self.lastActionsTaken = res.actions
+                self.lastKilledAppURLs = []
+                if isAutoRestore {
+                    self.protectionState = .armed
+                    self.lastTriggerReason = nil
+                } else {
+                    self.protectionState = .disarmed
+                    self.baselineSnapshot = nil
+                    self.lastTriggerReason = nil
+                }
+                self.lastActionsTaken = finalActions
                 self.lastError = res.errors.isEmpty ? nil : res.errors.joined(separator: " | ")
+
+                let note = isAutoRestore
+                    ? self.l10n.t("بازگردانی خودکار هوشمند پس از بازگشت اتصال امن", "Smart Auto-Restore after secure connection returned")
+                    : self.l10n.t("بازگردانی دستی شبکه", "Manual network restore")
 
                 self.appendArchive(
                     eventType: .restored,
                     previousPublicIP: nil,
                     triggered: false,
-                    actions: res.actions,
-                    note: self.l10n.t("بازگردانی دستی شبکه", "Manual network restore")
+                    actions: finalActions,
+                    note: note
                 )
+
+                if isAutoRestore {
+                    self.engine.sendNotification(
+                        title: self.l10n.t("✅ بازگردانی خودکار انجام شد", "✅ Smart Auto-Restore Complete"),
+                        body: self.l10n.t("اتصال امن برگشت؛ فایروال باز شد و محافظت دوباره فعال است.", "Secure connection returned; firewall unlocked and protection re-armed.")
+                    )
+                }
 
                 // Re-check network after Wi-Fi comes back up
                 Task {
@@ -542,6 +694,10 @@ final class AppCoordinator: ObservableObject {
                 }
             }
         }
+    }
+
+    private func performSmartAutoRestore() {
+        performRestoreNow(isAutoRestore: true)
     }
 
     // MARK: - Firewall Privilege Helper
@@ -854,6 +1010,86 @@ final class AppCoordinator: ObservableObject {
                 )
                 self.executeKillSwitch(reason: reason, eventType: .dnsChanged, previousPublicIP: nil)
             }
+        }
+    }
+
+    // MARK: - Quick Leak Audit (IPv6 / Proxy Consistency / Open Ports)
+
+    func runQuickLeakAudit() {
+        leakAuditTask?.cancel()
+        leakAuditReport.isRunning = true
+        let ip = snapshot.publicIP
+        let proxy = snapshot.systemProxy
+
+        leakAuditTask = Task { [weak self] in
+            guard let self else { return }
+            let report = await self.leakAuditChecker.runAudit(currentPublicIP: ip, systemProxy: proxy)
+            if Task.isCancelled { return }
+            self.leakAuditReport = report
+        }
+    }
+
+    // MARK: - Monitor-Only IP Alerts
+
+    private func emitMonitorOnlyIPAlert(oldIP: String, newIP: String, oldCountry: String, oldCountryCode: String) {
+        guard settings.monitorOnlyIPAlerts, protectionState != .triggered else { return }
+
+        activeIPChangeBanner = IPChangeBanner(
+            timestamp: Date(),
+            oldIP: oldIP,
+            newIP: newIP,
+            oldCountry: oldCountry,
+            newCountry: "",
+            oldCountryCode: oldCountryCode,
+            newCountryCode: "",
+            isp: ""
+        )
+
+        if settings.monitorOnlyPlaySound {
+            NSSound(named: NSSound.Name("Glass"))?.play()
+        }
+
+        let title = l10n.t("🔔 تغییر IP شناسایی شد (فقط هشدار)", "🔔 Public IP Changed (Monitor-Only)")
+        let body = "\(oldIP) → \(newIP)"
+        engine.sendNotification(title: title, body: body)
+    }
+
+    func dismissIPChangeBanner() {
+        activeIPChangeBanner = nil
+    }
+
+    // MARK: - GitHub Releases Update Checker
+
+    func checkForUpdates(userInitiated: Bool = true) {
+        if case .checking = updateState { return }
+        if userInitiated {
+            updateState = .checking
+        }
+        let current = AppInfo.version
+        Task { [weak self] in
+            guard let self else { return }
+            let result = await self.updateChecker.checkLatestRelease(currentVersion: current)
+            if !userInitiated {
+                // In background checks, only surface updates or upToDate — never bother the user with offline errors
+                if case .error = result { return }
+            }
+            self.updateState = result
+        }
+    }
+
+    func openReleasePage() {
+        if case .updateAvailable(let info) = updateState {
+            NSWorkspace.shared.open(info.htmlURL)
+        } else {
+            NSWorkspace.shared.open(UpdateChecker.releasesPageURL)
+        }
+    }
+
+    func downloadLatestRelease() {
+        if case .updateAvailable(let info) = updateState {
+            NSWorkspace.shared.open(info.downloadURL ?? info.htmlURL)
+        } else {
+            NSWorkspace.shared.open(UpdateChecker.releasesPageURL)
         }
     }
 

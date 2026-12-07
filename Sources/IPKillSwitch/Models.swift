@@ -2,11 +2,11 @@ import Foundation
 
 enum AppInfo {
     static var version: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.3.0"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.4.0"
     }
 
     static var build: String {
-        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "9"
+        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "10"
     }
 
     static var fullVersion: String {
@@ -92,6 +92,7 @@ enum IPEventType: String, Codable, CaseIterable {
     case wifiChanged
     case gatewayChanged
     case dnsChanged
+    case proxyChanged
     case vpnDropped
     case killSwitchTriggered
     case restored
@@ -111,6 +112,8 @@ enum IPEventType: String, Codable, CaseIterable {
         case (.gatewayChanged, .english): return "Gateway Changed"
         case (.dnsChanged, .persian): return "تغییر / نشت DNS"
         case (.dnsChanged, .english): return "DNS Changed / Leak"
+        case (.proxyChanged, .persian): return "تغییر / قطع پروکسی سیستم"
+        case (.proxyChanged, .english): return "System Proxy Changed"
         case (.vpnDropped, .persian): return "قطع شدن VPN"
         case (.vpnDropped, .english): return "VPN Dropped"
         case (.killSwitchTriggered, .persian): return "اجرای کیل سوییچ"
@@ -130,10 +133,118 @@ enum IPEventType: String, Codable, CaseIterable {
         case .wifiChanged: return "wifi"
         case .gatewayChanged: return "point.3.connected.trianglepath.dotted"
         case .dnsChanged: return "server.rack"
+        case .proxyChanged: return "arrow.triangle.branch"
         case .vpnDropped: return "lock.slash.fill"
         case .killSwitchTriggered: return "exclamationmark.shield.fill"
         case .restored: return "checkmark.shield.fill"
         case .manualCheck: return "arrow.clockwise"
+        }
+    }
+}
+
+struct SystemProxyInfo: Equatable, Codable {
+    var httpEnabled: Bool = false
+    var httpHost: String = ""
+    var httpPort: Int = 0
+    var httpsEnabled: Bool = false
+    var httpsHost: String = ""
+    var httpsPort: Int = 0
+    var socksEnabled: Bool = false
+    var socksHost: String = ""
+    var socksPort: Int = 0
+
+    var isActive: Bool { httpEnabled || httpsEnabled || socksEnabled }
+
+    var summary: String {
+        var parts: [String] = []
+        if socksEnabled && !socksHost.isEmpty {
+            parts.append("SOCKS5 \(socksHost):\(socksPort)")
+        }
+        if httpEnabled && !httpHost.isEmpty {
+            parts.append("HTTP \(httpHost):\(httpPort)")
+        } else if httpsEnabled && !httpsHost.isEmpty {
+            parts.append("HTTPS \(httpsHost):\(httpsPort)")
+        }
+        return parts.isEmpty ? "Off" : parts.joined(separator: " | ")
+    }
+
+    var signature: String {
+        "\(httpEnabled):\(httpHost):\(httpPort)|\(httpsEnabled):\(httpsHost):\(httpsPort)|\(socksEnabled):\(socksHost):\(socksPort)"
+    }
+}
+
+enum IPReputationType: String, Equatable {
+    case residential
+    case mobile
+    case datacenter
+    case proxyVPN
+    case unknown
+
+    func title(lang: AppLanguage) -> String {
+        switch (self, lang) {
+        case (.residential, .persian): return "خانگی (Residential)"
+        case (.residential, .english): return "Residential"
+        case (.mobile, .persian): return "موبایل (Mobile / 4G-5G)"
+        case (.mobile, .english): return "Mobile Carrier"
+        case (.datacenter, .persian): return "دیتاسنتری (Datacenter)"
+        case (.datacenter, .english): return "Datacenter / Hosting"
+        case (.proxyVPN, .persian): return "پروکسی / VPN عمومی"
+        case (.proxyVPN, .english): return "Proxy / VPN"
+        case (.unknown, .persian): return "نامشخص"
+        case (.unknown, .english): return "Unknown"
+        }
+    }
+}
+
+enum IPRiskLevel: String, Equatable {
+    case low
+    case medium
+    case high
+
+    func title(lang: AppLanguage) -> String {
+        switch (self, lang) {
+        case (.low, .persian): return "کم‌ریسک"
+        case (.low, .english): return "Low Risk"
+        case (.medium, .persian): return "ریسک متوسط"
+        case (.medium, .english): return "Medium Risk"
+        case (.high, .persian): return "پرریسک"
+        case (.high, .english): return "High Risk"
+        }
+    }
+}
+
+struct IPReputationInfo: Equatable {
+    var type: IPReputationType = .unknown
+    var riskLevel: IPRiskLevel = .low
+    var fraudScore: Int = 0 // 0-100
+    var isHosting: Bool = false
+    var isProxy: Bool = false
+    var isMobile: Bool = false
+    var asn: String = ""
+    var org: String = ""
+
+    func note(lang: AppLanguage) -> String {
+        switch (type, lang) {
+        case (.residential, .persian):
+            return "IP خانگی — مناسب سرویس‌های حساس، مالی و بدون چالش Cloudflare"
+        case (.residential, .english):
+            return "Residential IP — low friction for banking & Cloudflare"
+        case (.mobile, .persian):
+            return "IP شبکه موبایل — اعتماد بالا در اکثر سرویس‌ها"
+        case (.mobile, .english):
+            return "Mobile carrier IP — generally trusted by most services"
+        case (.datacenter, .persian):
+            return "IP دیتاسنتری — احتمال کپچا در Cloudflare و حساسیت در سرویس‌های مالی"
+        case (.datacenter, .english):
+            return "Datacenter IP — may trigger Cloudflare CAPTCHA or banking checks"
+        case (.proxyVPN, .persian):
+            return "IP شناخته‌شده به‌عنوان Proxy/VPN — ریسک بالا در سایت‌های حساس و صرافی‌ها"
+        case (.proxyVPN, .english):
+            return "Flagged as Proxy/VPN — high risk on strict financial/exchange sites"
+        case (.unknown, .persian):
+            return "در حال ارزیابی اعتبار IP..."
+        case (.unknown, .english):
+            return "Evaluating IP reputation..."
         }
     }
 }
@@ -147,10 +258,12 @@ struct NetworkSnapshot: Equatable {
     var interfaceName: String = "—"
     var vpnActive: Bool = false
     var vpnInterfaces: [String] = []
+    var systemProxy: SystemProxyInfo = SystemProxyInfo()
     var isp: String = ""
     var country: String = ""
     var countryCode: String = ""
     var city: String = ""
+    var reputation: IPReputationInfo? = nil
     var timestamp: Date = Date()
 
     var countryFlag: String {
@@ -193,6 +306,24 @@ struct KillTargetApp: Codable, Identifiable, Hashable {
     var bundleIdentifier: String
 }
 
+struct IPChangeBanner: Identifiable, Equatable {
+    let id = UUID()
+    let timestamp: Date
+    let oldIP: String
+    let newIP: String
+    var oldCountry: String
+    var newCountry: String
+    var oldCountryCode: String
+    var newCountryCode: String
+    var isp: String
+
+    var oldFlag: String { AppInfo.flagEmoji(for: oldCountryCode) }
+    var newFlag: String { AppInfo.flagEmoji(for: newCountryCode) }
+    var countryChanged: Bool {
+        !oldCountryCode.isEmpty && !newCountryCode.isEmpty && oldCountryCode.uppercased() != newCountryCode.uppercased()
+    }
+}
+
 struct AppSettings: Codable, Equatable {
     var schemaVersion: Int = 2
 
@@ -203,6 +334,7 @@ struct AppSettings: Codable, Equatable {
     var triggerOnGatewayChange: Bool = true
     var triggerOnDNSChange: Bool = true
     var triggerOnVPNDrop: Bool = false
+    var triggerOnSystemProxyChange: Bool = false
     var checkIntervalSeconds: Double = 5.0
 
     // Actions & Security Hardening
@@ -241,6 +373,14 @@ struct AppSettings: Codable, Equatable {
     var autoCheckDNSLeakOnIPChange: Bool = true
     var triggerOnExternalDNSLeak: Bool = false
 
+    // Ping Stability, Updates & Monitor-Only Alerts
+    var pingStabilityHost: String = "1.1.1.1"
+    var autoCheckUpdatesOnLaunch: Bool = true
+    var monitorOnlyIPAlerts: Bool = true
+    var monitorOnlyPlaySound: Bool = true
+    var smartAutoRestore: Bool = false
+    var relaunchKilledAppsOnRestore: Bool = true
+
     init() {}
 
     init(from decoder: Decoder) throws {
@@ -252,6 +392,7 @@ struct AppSettings: Codable, Equatable {
         triggerOnGatewayChange = try c.decodeIfPresent(Bool.self, forKey: .triggerOnGatewayChange) ?? true
         triggerOnDNSChange = try c.decodeIfPresent(Bool.self, forKey: .triggerOnDNSChange) ?? true
         triggerOnVPNDrop = try c.decodeIfPresent(Bool.self, forKey: .triggerOnVPNDrop) ?? false
+        triggerOnSystemProxyChange = try c.decodeIfPresent(Bool.self, forKey: .triggerOnSystemProxyChange) ?? false
         checkIntervalSeconds = try c.decodeIfPresent(Double.self, forKey: .checkIntervalSeconds) ?? 5.0
         actionBlockFirewall = try c.decodeIfPresent(Bool.self, forKey: .actionBlockFirewall) ?? true
         allowLANInFirewall = try c.decodeIfPresent(Bool.self, forKey: .allowLANInFirewall) ?? true
@@ -277,6 +418,12 @@ struct AppSettings: Codable, Equatable {
         autoCheckSitesOnIPChange = try c.decodeIfPresent(Bool.self, forKey: .autoCheckSitesOnIPChange) ?? true
         autoCheckDNSLeakOnIPChange = try c.decodeIfPresent(Bool.self, forKey: .autoCheckDNSLeakOnIPChange) ?? true
         triggerOnExternalDNSLeak = try c.decodeIfPresent(Bool.self, forKey: .triggerOnExternalDNSLeak) ?? false
+        pingStabilityHost = try c.decodeIfPresent(String.self, forKey: .pingStabilityHost) ?? "1.1.1.1"
+        autoCheckUpdatesOnLaunch = try c.decodeIfPresent(Bool.self, forKey: .autoCheckUpdatesOnLaunch) ?? true
+        monitorOnlyIPAlerts = try c.decodeIfPresent(Bool.self, forKey: .monitorOnlyIPAlerts) ?? true
+        monitorOnlyPlaySound = try c.decodeIfPresent(Bool.self, forKey: .monitorOnlyPlaySound) ?? true
+        smartAutoRestore = try c.decodeIfPresent(Bool.self, forKey: .smartAutoRestore) ?? false
+        relaunchKilledAppsOnRestore = try c.decodeIfPresent(Bool.self, forKey: .relaunchKilledAppsOnRestore) ?? true
     }
 }
 

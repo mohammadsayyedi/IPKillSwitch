@@ -7,6 +7,7 @@ struct KillSwitchExecutionResult {
     var firewallBlocked: Bool
     var wifiTurnedOff: Bool
     var killedApps: [String]
+    var killedAppURLs: [URL]
     var errors: [String]
 }
 
@@ -47,6 +48,7 @@ final class KillSwitchEngine {
         var firewallBlocked = false
         var wifiTurnedOff = false
         var killedApps: [String] = []
+        var killedAppURLs: [URL] = []
 
         // 1. Force-quit target apps first (instantaneous, no privileges needed)
         if settings.actionKillApps && !settings.targetApps.isEmpty {
@@ -60,8 +62,12 @@ final class KillSwitchEngine {
                 let nameMatch = app.localizedName.map { targetNames.contains($0.lowercased()) } ?? false
                 if bidMatch || nameMatch {
                     let appName = app.localizedName ?? app.bundleIdentifier ?? "App"
+                    let bundleURL = app.bundleURL
                     if app.forceTerminate() {
                         killedApps.append(appName)
+                        if let bundleURL, !killedAppURLs.contains(bundleURL) {
+                            killedAppURLs.append(bundleURL)
+                        }
                     }
                 }
             }
@@ -121,8 +127,20 @@ final class KillSwitchEngine {
             firewallBlocked: firewallBlocked,
             wifiTurnedOff: wifiTurnedOff,
             killedApps: killedApps,
+            killedAppURLs: killedAppURLs,
             errors: errors
         )
+    }
+
+    func relaunchApps(_ urls: [URL]) -> [String] {
+        var relaunched: [String] = []
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = false
+        for url in urls {
+            NSWorkspace.shared.openApplication(at: url, configuration: config, completionHandler: nil)
+            relaunched.append(url.deletingPathExtension().lastPathComponent)
+        }
+        return relaunched
     }
 
     func restoreNetwork(wifiDevice: String, restoreFirewall: Bool, restoreWiFi: Bool) -> (actions: [String], errors: [String]) {

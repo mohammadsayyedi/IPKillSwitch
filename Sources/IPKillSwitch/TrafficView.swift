@@ -108,13 +108,24 @@ struct TrafficView: View {
                 )
             }
 
-            // Live Upload / Download Speed Trend Chart
-            SpeedTrendChartCard(
-                samples: coordinator.speedHistory,
-                currentDown: traffic.totalRateIn,
-                currentUp: traffic.totalRateOut,
-                l10n: l10n
-            )
+            // Live Upload / Download Speed & Ping Stability Sparklines side-by-side
+            HStack(spacing: 10) {
+                SpeedTrendChartCard(
+                    samples: coordinator.speedHistory,
+                    currentDown: traffic.totalRateIn,
+                    currentUp: traffic.totalRateOut,
+                    l10n: l10n
+                )
+
+                PingStabilityChartCard(
+                    samples: coordinator.pingStabilityHistory,
+                    stats: coordinator.pingStabilityStats,
+                    selectedHost: $coordinator.settings.pingStabilityHost,
+                    isPaused: coordinator.firewallCurrentlyBlocked || coordinator.wifiCurrentlyTurnedOff,
+                    onReset: { coordinator.resetPingStabilityStats() },
+                    l10n: l10n
+                )
+            }
 
             // Search, Category Filter & Sort Toolbar
             HStack(spacing: 10) {
@@ -479,6 +490,214 @@ struct SpeedTrendChartCard: View {
 
                     drawSeries(points: buildPoints(for: \.downloadRate), color: .green)
                     drawSeries(points: buildPoints(for: \.uploadRate), color: .orange)
+                }
+                .environment(\.layoutDirection, .leftToRight)
+            }
+            .frame(height: 112)
+        }
+        .padding(12)
+        .background(Color(nsColor: .controlBackgroundColor))
+        .cornerRadius(12)
+    }
+}
+
+struct PingStabilityChartCard: View {
+    let samples: [PingStabilitySample]
+    let stats: PingStabilityStats
+    @Binding var selectedHost: String
+    let isPaused: Bool
+    let onReset: () -> Void
+    let l10n: L10n
+
+    private var maxY: Double {
+        let peak = stats.maxLatencyMs ?? 100
+        return max(80, peak * 1.2)
+    }
+
+    private var currentPingColor: Color {
+        if isPaused { return .secondary }
+        guard let ms = stats.currentLatencyMs else {
+            return samples.isEmpty ? .secondary : .red
+        }
+        if ms < 80 { return .green }
+        if ms < 160 { return .orange }
+        return .red
+    }
+
+    private var uptimeColor: Color {
+        if stats.totalProbes == 0 { return .secondary }
+        if stats.uptimePercent >= 98 { return .green }
+        if stats.uptimePercent >= 90 { return .orange }
+        return .red
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Label(l10n.t("پینگ و پایداری VPN", "Ping & VPN Stability"), systemImage: "waveform.path.ecg")
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+
+                Menu {
+                    ForEach(PingStabilityMonitor.presetHosts, id: \.self) { host in
+                        Button {
+                            selectedHost = host
+                        } label: {
+                            HStack {
+                                Text(host)
+                                if selectedHost == host {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    Text(selectedHost)
+                        .font(.caption2.monospaced())
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.secondary.opacity(0.15))
+                        .cornerRadius(5)
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+
+                Spacer()
+
+                HStack(spacing: 8) {
+                    if isPaused {
+                        Text(l10n.t("متوقف", "Paused"))
+                            .font(.caption.monospaced().weight(.semibold))
+                            .foregroundColor(.secondary)
+                    } else if let ms = stats.currentLatencyMs {
+                        Text("\(Int(ms.rounded())) ms")
+                            .font(.caption.monospaced().weight(.bold))
+                            .foregroundColor(currentPingColor)
+                    } else if !samples.isEmpty {
+                        Text("LOSS")
+                            .font(.caption.monospaced().weight(.bold))
+                            .foregroundColor(.red)
+                    } else {
+                        Text("—")
+                            .font(.caption.monospaced())
+                            .foregroundColor(.secondary)
+                    }
+
+                    if let jitter = stats.jitterMs {
+                        Text("±\(Int(jitter.rounded()))ms")
+                            .font(.caption2.monospaced())
+                            .foregroundColor(.secondary)
+                    }
+
+                    Text(String(format: "%.1f%%", stats.uptimePercent))
+                        .font(.caption2.monospaced().weight(.semibold))
+                        .foregroundColor(uptimeColor)
+                        .help(l10n.t("پایداری (Uptime)", "Session Uptime"))
+
+                    Text(String(format: "Loss %.1f%%", stats.packetLossPercent))
+                        .font(.caption2.monospaced())
+                        .foregroundColor(stats.packetLossPercent > 0 ? .red : .secondary)
+                }
+                .environment(\.layoutDirection, .leftToRight)
+            }
+
+            ZStack(alignment: .topLeading) {
+                VStack {
+                    HStack {
+                        Text("\(Int(maxY)) ms")
+                            .font(.system(size: 9, design: .monospaced))
+                            .foregroundColor(.secondary)
+                        Spacer()
+                    }
+                    Spacer()
+                    HStack {
+                        Text("\(Int(maxY / 2)) ms")
+                            .font(.system(size: 9, design: .monospaced))
+                            .foregroundColor(.secondary)
+                        Spacer()
+                    }
+                    Spacer()
+                    HStack {
+                        Text("0 ms")
+                            .font(.system(size: 9, design: .monospaced))
+                            .foregroundColor(.secondary)
+                        Spacer()
+                    }
+                }
+                .padding(.vertical, 2)
+                .environment(\.layoutDirection, .leftToRight)
+
+                Canvas { context, size in
+                    let leftPad: CGFloat = 46
+                    let chartW = max(10, size.width - leftPad - 4)
+                    let chartH = max(10, size.height - 8)
+                    let originX = leftPad
+                    let originY: CGFloat = 4
+
+                    for frac in [0.0, 0.5, 1.0] {
+                        let y = originY + chartH * CGFloat(frac)
+                        var grid = Path()
+                        grid.move(to: CGPoint(x: originX, y: y))
+                        grid.addLine(to: CGPoint(x: originX + chartW, y: y))
+                        context.stroke(
+                            grid,
+                            with: .color(.secondary.opacity(0.18)),
+                            style: StrokeStyle(lineWidth: 1, dash: [3, 3])
+                        )
+                    }
+
+                    guard !samples.isEmpty else { return }
+                    let maxCount = 60
+                    let visible = Array(samples.suffix(maxCount))
+                    let stepX = chartW / CGFloat(max(1, maxCount - 1))
+                    let startSlot = max(0, maxCount - visible.count)
+
+                    var segment: [CGPoint] = []
+                    func flushSegment() {
+                        guard segment.count >= 2, let first = segment.first, let last = segment.last else {
+                            if let only = segment.first {
+                                let dot = Path(ellipseIn: CGRect(x: only.x - 2, y: only.y - 2, width: 4, height: 4))
+                                context.fill(dot, with: .color(.cyan))
+                            }
+                            segment.removeAll()
+                            return
+                        }
+                        var line = Path()
+                        line.move(to: first)
+                        for pt in segment.dropFirst() {
+                            line.addLine(to: pt)
+                        }
+                        var fill = line
+                        fill.addLine(to: CGPoint(x: last.x, y: originY + chartH))
+                        fill.addLine(to: CGPoint(x: first.x, y: originY + chartH))
+                        fill.closeSubpath()
+
+                        context.fill(
+                            fill,
+                            with: .linearGradient(
+                                Gradient(colors: [Color.cyan.opacity(0.28), Color.cyan.opacity(0.02)]),
+                                startPoint: CGPoint(x: originX, y: originY),
+                                endPoint: CGPoint(x: originX, y: originY + chartH)
+                            )
+                        )
+                        context.stroke(line, with: .color(.cyan), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                        segment.removeAll()
+                    }
+
+                    for (idx, sample) in visible.enumerated() {
+                        let x = originX + CGFloat(startSlot + idx) * stepX
+                        if let ms = sample.latencyMs {
+                            let clamped = min(maxY, max(0, ms))
+                            let y = originY + chartH - (CGFloat(clamped / maxY) * chartH)
+                            segment.append(CGPoint(x: x, y: y))
+                        } else {
+                            flushSegment()
+                            // Draw a red vertical bar indicating packet loss
+                            let barRect = CGRect(x: x - 1.5, y: originY, width: 3, height: chartH)
+                            context.fill(Path(barRect), with: .color(.red.opacity(0.65)))
+                        }
+                    }
+                    flushSegment()
                 }
                 .environment(\.layoutDirection, .leftToRight)
             }

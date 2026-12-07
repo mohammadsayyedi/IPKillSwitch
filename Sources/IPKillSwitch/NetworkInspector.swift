@@ -12,6 +12,7 @@ struct LocalNetworkInfo: Equatable {
     var wifiDevice: String
     var vpnActive: Bool
     var vpnInterfaces: [String]
+    var systemProxy: SystemProxyInfo
 }
 
 struct GeoIPInfo {
@@ -19,6 +20,7 @@ struct GeoIPInfo {
     var country: String
     var countryCode: String
     var city: String
+    var reputation: IPReputationInfo
 }
 
 final class NetworkInspector {
@@ -80,6 +82,7 @@ final class NetworkInspector {
             .sorted()
 
         let ssid = detectWiFiSSID(wifiDevice: wifiDevice)
+        let proxyInfo = getSystemProxyInfo()
 
         return LocalNetworkInfo(
             localIP: localIP,
@@ -89,7 +92,8 @@ final class NetworkInspector {
             wifiSSID: ssid,
             wifiDevice: wifiDevice,
             vpnActive: !vpnInterfaces.isEmpty,
-            vpnInterfaces: vpnInterfaces
+            vpnInterfaces: vpnInterfaces,
+            systemProxy: proxyInfo
         )
     }
 
@@ -136,6 +140,33 @@ final class NetworkInspector {
             return cached
         }
 
+        // Primary: ip-api.com (includes hosting, proxy, mobile, org, as for IP reputation)
+        if let url = URL(string: "http://ip-api.com/json/\(ip)?fields=status,country,countryCode,city,isp,org,as,mobile,proxy,hosting") {
+            do {
+                let (data, response) = try await session.data(from: url)
+                if let http = response as? HTTPURLResponse, http.statusCode == 200,
+                   let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   (json["status"] as? String) == "success" {
+                    let country = json["country"] as? String ?? ""
+                    let countryCode = json["countryCode"] as? String ?? ""
+                    let city = json["city"] as? String ?? ""
+                    let isp = json["isp"] as? String ?? ""
+                    let org = json["org"] as? String ?? ""
+                    let asn = json["as"] as? String ?? ""
+                    let isHosting = json["hosting"] as? Bool ?? false
+                    let isProxy = json["proxy"] as? Bool ?? false
+                    let isMobile = json["mobile"] as? Bool ?? false
+                    let rep = buildReputation(isp: isp, org: org, asn: asn, isHosting: isHosting, isProxy: isProxy, isMobile: isMobile)
+                    let info = GeoIPInfo(isp: isp.isEmpty ? org : isp, country: country, countryCode: countryCode, city: city, reputation: rep)
+                    storeGeoInfo(info, for: ip)
+                    return info
+                }
+            } catch {
+                // Fall through to ipwho.is
+            }
+        }
+
+        // Fallback: ipwho.is + ASN/ISP datacenter heuristic
         guard let url = URL(string: "https://ipwho.is/\(ip)") else { return nil }
         do {
             let (data, response) = try await session.data(from: url)
@@ -146,7 +177,10 @@ final class NetworkInspector {
                 let city = json["city"] as? String ?? ""
                 let conn = json["connection"] as? [String: Any]
                 let isp = (conn?["isp"] as? String) ?? (conn?["org"] as? String) ?? ""
-                let info = GeoIPInfo(isp: isp, country: country, countryCode: countryCode, city: city)
+                let org = (conn?["org"] as? String) ?? ""
+                let asnVal = (conn?["asn"] as? Int).map { "AS\($0)" } ?? ""
+                let rep = buildReputation(isp: isp, org: org, asn: asnVal, isHosting: false, isProxy: false, isMobile: false)
+                let info = GeoIPInfo(isp: isp, country: country, countryCode: countryCode, city: city, reputation: rep)
                 storeGeoInfo(info, for: ip)
                 return info
             }
@@ -154,6 +188,79 @@ final class NetworkInspector {
             return nil
         }
         return nil
+    }
+
+    private func buildReputation(isp: String, org: String, asn: String, isHosting: Bool, isProxy: Bool, isMobile: Bool) -> IPReputationInfo {
+        let combined = "\(isp) \(org) \(asn)".lowercased()
+        let dcKeywords = [
+            "amazon", "aws", "digitalocean", "hetzner", "ovh", "linode", "akamai", "vultr",
+            "google cloud", "microsoft", "azure", "oracle", "cloudflare", "m247", "datacamp",
+            "choopa", "contabo", "scaleway", "upcloud", "kamatera", "leaseweb", "frantech",
+            "buyvm", "ionos", "alibaba", "alicloud", "tencent", "server", "hosting", "vps",
+            "datacenter", "data center", "cloud", "colocation"
+        ]
+        let vpnKeywords = ["vpn", "proxy", "nord", "expressvpn", "surfshark", "mullvad", "proton", "tor exit", "wireguard"]
+        let mobileKeywords = ["mobile", "cellular", "wireless", "lte", "5g", "mci", "irancell", "rightel", "t-mobile", "verizon", "vodafone"]
+
+        let heuristicHosting = isHosting || dcKeywords.contains(where: { combined.contains($0) })
+        let heuristicProxy = isProxy || vpnKeywords.contains(where: { combined.contains($0) })
+        let heuristicMobile = isMobile || mobileKeywords.contains(where: { combined.contains($0) })
+
+        var type: IPReputationType = .residential
+        var score = 12
+
+        if heuristicProxy && heuristicHosting {
+            type = .proxyVPN
+            score = 88
+        } else if heuristicProxy {
+            type = .proxyVPN
+            score = 78
+        } else if heuristicHosting {
+            type = .datacenter
+            score = 65
+        } else if heuristicMobile {
+            type = .mobile
+            score = 18
+        } else if combined.trimmingCharacters(in: .whitespaces).isEmpty {
+            type = .unknown
+            score = 0
+        }
+
+        let risk: IPRiskLevel = score >= 70 ? .high : (score >= 35 ? .medium : .low)
+        return IPReputationInfo(
+            type: type,
+            riskLevel: risk,
+            fraudScore: score,
+            isHosting: heuristicHosting,
+            isProxy: heuristicProxy,
+            isMobile: heuristicMobile,
+            asn: asn,
+            org: org.isEmpty ? isp : org
+        )
+    }
+
+    func getSystemProxyInfo() -> SystemProxyInfo {
+        var info = SystemProxyInfo()
+        guard let cfDict = SCDynamicStoreCopyProxies(nil),
+              let dict = cfDict as? [String: Any] else {
+            return info
+        }
+        if let enabled = dict["HTTPEnable"] as? Int, enabled == 1 {
+            info.httpEnabled = true
+            info.httpHost = dict["HTTPProxy"] as? String ?? ""
+            info.httpPort = dict["HTTPPort"] as? Int ?? 0
+        }
+        if let enabled = dict["HTTPSEnable"] as? Int, enabled == 1 {
+            info.httpsEnabled = true
+            info.httpsHost = dict["HTTPSProxy"] as? String ?? ""
+            info.httpsPort = dict["HTTPSPort"] as? Int ?? 0
+        }
+        if let enabled = dict["SOCKSEnable"] as? Int, enabled == 1 {
+            info.socksEnabled = true
+            info.socksHost = dict["SOCKSProxy"] as? String ?? ""
+            info.socksPort = dict["SOCKSPort"] as? Int ?? 0
+        }
+        return info
     }
 
     // MARK: - Private Helpers

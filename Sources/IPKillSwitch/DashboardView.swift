@@ -37,6 +37,22 @@ struct DashboardView: View {
                         .background(Color.secondary.opacity(0.16))
                         .foregroundColor(.secondary)
                         .cornerRadius(5)
+
+                    if case .updateAvailable(let info) = coordinator.updateState {
+                        Button {
+                            ui.selectedTab = .settings
+                        } label: {
+                            Label("v\(info.version)", systemImage: "arrow.down.circle.fill")
+                                .font(.caption2.monospaced().weight(.semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.green.opacity(0.18))
+                                .foregroundColor(.green)
+                                .cornerRadius(5)
+                        }
+                        .buttonStyle(.plain)
+                        .help(l10n.t("نسخه جدید آماده است! برای مشاهده کلیک کنید", "New update available! Click to view"))
+                    }
                 }
 
                 Spacer()
@@ -80,6 +96,61 @@ struct DashboardView: View {
             .background(Color(nsColor: .windowBackgroundColor))
 
             Divider()
+
+            // Monitor-Only IP / Country Change Alert Banner (visible across all tabs)
+            if let banner = coordinator.activeIPChangeBanner {
+                HStack(spacing: 12) {
+                    Image(systemName: banner.countryChanged ? "exclamationmark.triangle.fill" : "bell.badge.fill")
+                        .font(.title3)
+                        .foregroundColor(banner.countryChanged ? .red : .orange)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(
+                            banner.countryChanged
+                            ? l10n.t("⚠️ تغییر کشور و IP تشخیص داده شد (حالت فقط هشدار)", "⚠️ Country & Public IP Changed (Monitor-Only)")
+                            : l10n.t("🔔 تغییر IP عمومی تشخیص داده شد (حالت فقط هشدار)", "🔔 Public IP Changed (Monitor-Only)")
+                        )
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(banner.countryChanged ? .red : .orange)
+
+                        HStack(spacing: 6) {
+                            Text("\(banner.oldFlag) \(banner.oldIP) → \(banner.newFlag) \(banner.newIP)")
+                                .font(.caption.monospaced().weight(.semibold))
+                                .environment(\.layoutDirection, .leftToRight)
+                            if !banner.newCountry.isEmpty {
+                                Text("(\(banner.newCountry)\(banner.isp.isEmpty ? "" : " • \(banner.isp)"))")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+
+                    Spacer()
+
+                    if coordinator.protectionState == .disarmed {
+                        Button(l10n.t("قفل روی این IP", "Lock Current IP")) {
+                            coordinator.armProtection()
+                            coordinator.dismissIPChangeBanner()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+
+                    Button {
+                        coordinator.dismissIPChangeBanner()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.borderless)
+                    .help(l10n.t("بستن هشدار", "Dismiss alert"))
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
+                .background((banner.countryChanged ? Color.red : Color.orange).opacity(0.14))
+                Divider()
+            }
 
             // Main Content Area
             Group {
@@ -271,7 +342,25 @@ struct DashboardView: View {
                             : l10n.t("تونل فعالی یافت نشد", "No active utun/ppp IPv4 tunnel"),
                         copyValue: nil
                     )
+
+                    metricCard(
+                        icon: "arrow.triangle.branch",
+                        color: coordinator.snapshot.systemProxy.isActive ? .cyan : .secondary,
+                        title: l10n.t("پروکسی سیستم (SOCKS5 / HTTP)", "System Proxy (SOCKS5 / HTTP)"),
+                        value: coordinator.snapshot.systemProxy.isActive
+                            ? coordinator.snapshot.systemProxy.summary
+                            : l10n.t("خاموش", "Off"),
+                        subtitle: coordinator.settings.triggerOnSystemProxyChange
+                            ? l10n.t("کیل سوییچ روی تغییر/قطع پروکسی فعال است", "Kill switch armed for proxy drops/changes")
+                            : l10n.t("برای V2Ray/Clash بدون TUN در تنظیمات قابل قفل است", "Monitorable for non-TUN V2Ray/Clash in Settings"),
+                        copyValue: coordinator.snapshot.systemProxy.isActive ? coordinator.snapshot.systemProxy.summary : nil
+                    )
+
+                    reputationCard
                 }
+
+                // Quick Leak Audit Card (IPv6 / Proxy Consistency / Open Ports)
+                quickLeakAuditCard
 
                 // Armed Baseline Card
                 if let baseline = coordinator.baselineSnapshot, coordinator.protectionState == .armed {
@@ -452,5 +541,149 @@ struct DashboardView: View {
         case .armed: return l10n.t("هرگونه تغییر در IP یا شبکه Wi-Fi فوراً اقدامات کیل سوییچ را اجرا می‌کند.", "Any change in IP or Wi-Fi will immediately execute your Kill Switch actions.")
         case .triggered: return l10n.t("ترافیک برای جلوگیری از نشت IP مسدود شد. پس از اطمینان، اینترنت را بازگردانی کنید.", "Traffic was cut to prevent IP leakage. Restore when safe.")
         }
+    }
+
+    @ViewBuilder
+    private var reputationCard: some View {
+        let rep = coordinator.snapshot.reputation
+        let riskColor: Color = {
+            guard let rep else { return .secondary }
+            switch rep.riskLevel {
+            case .low: return .green
+            case .medium: return .orange
+            case .high: return .red
+            }
+        }()
+
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Image(systemName: "checkmark.seal.fill")
+                    .foregroundColor(riskColor)
+                Text(l10n.t("اعتبار IP (Fraud / Reputation)", "IP Reputation / Fraud Score"))
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(.secondary)
+                Spacer()
+                if let rep, rep.type != .unknown {
+                    Text("\(rep.riskLevel.title(lang: coordinator.settings.language)) • \(rep.fraudScore)/100")
+                        .font(.caption2.monospaced().weight(.bold))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(riskColor.opacity(0.16))
+                        .foregroundColor(riskColor)
+                        .cornerRadius(5)
+                }
+            }
+
+            Text(rep?.type.title(lang: coordinator.settings.language) ?? l10n.t("در حال بررسی...", "Checking..."))
+                .font(.system(.headline, design: .rounded))
+                .foregroundColor(rep == nil ? .secondary : riskColor)
+                .lineLimit(1)
+
+            Text(rep?.note(lang: coordinator.settings.language) ?? l10n.t("تشخیص Residential در برابر Datacenter/Proxy", "Detects Residential vs Datacenter/Proxy"))
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .lineLimit(2)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(nsColor: .controlBackgroundColor))
+        .cornerRadius(10)
+    }
+
+    @ViewBuilder
+    private var quickLeakAuditCard: some View {
+        let report = coordinator.leakAuditReport
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass.circle.fill")
+                    .foregroundColor(.blue)
+                    .font(.headline)
+                Text(l10n.t("تست سریع نشت (IPv6 / همخوانی پروکسی / پورت باز)", "Quick Leak Audit (IPv6 / Proxy Match / Open Ports)"))
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                if let ts = report.checkedAt {
+                    Text(ts, style: .time)
+                        .font(.caption2.monospaced())
+                        .foregroundColor(.secondary)
+                }
+                Button {
+                    coordinator.runQuickLeakAudit()
+                } label: {
+                    if report.isRunning {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.small)
+                            Text(l10n.t("در حال تست...", "Auditing..."))
+                        }
+                    } else {
+                        Label(l10n.t("تست سریع الان", "Run Quick Audit"), systemImage: "play.fill")
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(report.isRunning)
+            }
+
+            HStack(spacing: 10) {
+                auditBadge(
+                    title: l10n.t("نشت IPv6 / WebRTC", "IPv6 / WebRTC Leak"),
+                    status: report.ipv6Status,
+                    detail: coordinator.settings.language == .persian ? report.ipv6DetailFA : report.ipv6DetailEN
+                )
+                auditBadge(
+                    title: l10n.t("همخوانی پروکسی با IP", "Proxy ↔ IP Match"),
+                    status: report.proxyStatus,
+                    detail: coordinator.settings.language == .persian ? report.proxyDetailFA : report.proxyDetailEN
+                )
+                auditBadge(
+                    title: l10n.t("پورت‌های باز شبکه", "Open LAN Ports"),
+                    status: report.portsStatus,
+                    detail: coordinator.settings.language == .persian ? report.portsDetailFA : report.portsDetailEN
+                )
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(nsColor: .controlBackgroundColor))
+        .cornerRadius(10)
+    }
+
+    @ViewBuilder
+    private func auditBadge(title: String, status: AuditItemStatus, detail: String) -> some View {
+        let color: Color = {
+            switch status {
+            case .pass: return .green
+            case .warn: return .orange
+            case .fail: return .red
+            case .unknown: return .secondary
+            }
+        }()
+        let icon: String = {
+            switch status {
+            case .pass: return "checkmark.circle.fill"
+            case .warn: return "exclamationmark.triangle.fill"
+            case .fail: return "xmark.octagon.fill"
+            case .unknown: return "questionmark.circle"
+            }
+        }()
+
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .foregroundColor(color)
+                    .font(.caption)
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+            }
+            Text(detail)
+                .font(.caption2)
+                .foregroundColor(.secondary)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(color.opacity(0.08))
+        .cornerRadius(8)
     }
 }
