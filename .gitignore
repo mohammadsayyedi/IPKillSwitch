@@ -1,0 +1,7 @@
+.build/
+.swiftpm/
+IPKillSwitch.app/
+.DS_Store
+*.swp
+xcuserdata/
+DerivedData/
