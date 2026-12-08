@@ -30,6 +30,7 @@ Built with Swift and SwiftUI, designed to run quietly in the macOS menu bar and 
 - **Live Menu Bar Status**: Displays country flag and/or public IP directly in the macOS menu bar (4 display modes: Flag + IP, Flag Only, IP Only, Icon Only) and switches to `LOCKED` when triggered.
 - **Native Desktop Widget**: Glassy, draggable desktop widget displaying live flag, IP, Wi-Fi, Gateway, DNS, and VPN status with one-click Lock/Restore—supports Desktop-level and Always-on-Top floating modes.
 - **Per-App Network Traffic & Live Ping Stability Sparkline**: Live download/upload speed chart side-by-side with a real-time ICMP ping, jitter, packet loss, and session uptime chart to compare VPN server stability.
+- **Outbound Threat, Trojan & Bot Monitor (`Threats & Bots` Tab)**: Real-time scanner of all active outbound TCP/UDP connections (`lsof` + `nettop` + `proc_pidpath` + parallel `codesign` + background Reverse DNS) with a 0–100 heuristic threat scoring engine that flags unsigned/tampered binaries, suspicious execution paths (`/tmp`, hidden folders, `Downloads`), known malware/C2/RAT ports, high-upload data exfiltration, and bot-like beaconing—with one-click **Block IP (`pfctl`)**, **Kill Process**, **Reveal Binary**, and **Trust Process**.
 - **GitHub Releases Update Checker**: Automatic and on-demand update checking against GitHub Releases directly from Settings.
 
 ### Always-On, Archive & Backup

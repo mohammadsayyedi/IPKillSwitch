@@ -48,6 +48,8 @@ final class AppCoordinator: ObservableObject {
     @Published var activeIPChangeBanner: IPChangeBanner? = nil
     @Published var lastKilledAppURLs: [URL] = []
 
+    let threatMonitor = ThreatMonitorController()
+
     var dataFolderPath: String { appSupportURL.path }
 
     private let inspector = NetworkInspector()

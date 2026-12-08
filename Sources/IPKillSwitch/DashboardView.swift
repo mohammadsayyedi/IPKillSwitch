@@ -2,6 +2,7 @@ import SwiftUI
 
 enum DashboardTab: String, CaseIterable, Identifiable {
     case overview
+    case threats
     case sites
     case traffic
     case archive
@@ -60,6 +61,8 @@ struct DashboardView: View {
                 Picker("", selection: $ui.selectedTab) {
                     Label(l10n.t("وضعیت", "Status"), systemImage: "shield.lefthalf.filled")
                         .tag(DashboardTab.overview)
+                    Label(l10n.t("تهدیدها و بات", "Threats & Bots"), systemImage: "exclamationmark.shield.fill")
+                        .tag(DashboardTab.threats)
                     Label(l10n.t("DNS و سایت‌ها", "DNS & Sites"), systemImage: "antenna.radiowaves.left.and.right")
                         .tag(DashboardTab.sites)
                     Label(l10n.t("ترافیک", "Traffic"), systemImage: "chart.xyaxis.line")
@@ -70,7 +73,7 @@ struct DashboardView: View {
                         .tag(DashboardTab.settings)
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 500)
+                .frame(width: 600)
 
                 Spacer()
 
@@ -157,6 +160,8 @@ struct DashboardView: View {
                 switch ui.selectedTab {
                 case .overview:
                     overviewContent
+                case .threats:
+                    ThreatMonitorView(coordinator: coordinator, monitor: coordinator.threatMonitor)
                 case .sites:
                     SitePingView(coordinator: coordinator)
                 case .traffic:
@@ -169,7 +174,7 @@ struct DashboardView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(minWidth: 840, minHeight: 540)
+        .frame(minWidth: 960, minHeight: 580)
         .environment(\.layoutDirection, coordinator.settings.language.isRTL ? .rightToLeft : .leftToRight)
     }
 

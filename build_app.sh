@@ -13,10 +13,12 @@ export CLANG_MODULE_CACHE_PATH=/tmp/ipkillswitch-module-cache
 export SWIFT_MODULE_CACHE_PATH=/tmp/ipkillswitch-module-cache
 export TMPDIR=/tmp
 
-# 1. Generate macOS AppIcon.icns directly
-echo "Generating macOS App Icon..."
+# 1. Generate macOS AppIcon.icns directly (reuse existing if present)
 ICNS_PATH="$SCRIPT_DIR/AppIcon.icns"
-swift "$SCRIPT_DIR/generate_icon.swift" "$ICNS_PATH"
+if [ ! -f "$ICNS_PATH" ]; then
+  echo "Generating macOS App Icon..."
+  swift "$SCRIPT_DIR/generate_icon.swift" "$ICNS_PATH"
+fi
 
 # 2. Build .app bundle
 APP_BUNDLE="$SCRIPT_DIR/IPKillSwitch.app"
