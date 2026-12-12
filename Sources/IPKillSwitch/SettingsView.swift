@@ -97,6 +97,18 @@ struct SettingsView: View {
 
                         Divider()
 
+                        Toggle(isOn: $coordinator.settings.panicHotkeyEnabled) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(l10n.t("کلید میانبر اضطراری سراسری (⌘⇧K)", "Global Panic Hotkey (⌘⇧K)"))
+                                    .fontWeight(.medium)
+                                Text(l10n.t("با فشردن ⌘⇧K از هر جای سیستم، کیل‌سوییچ فوراً فعال یا اینترنت بازیابی می‌شود", "Press ⌘⇧K from anywhere on macOS to immediately trigger Kill Switch or restore network"))
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+
+                        Divider()
+
                         Toggle(isOn: $coordinator.settings.flushStatesAndDNS) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(l10n.t("قطع فوری کانکشن‌های باز قبلی (pfctl -F states) + پاک‌سازی کش DNS", "Flush Open Connections (pfctl -F states) & DNS Cache"))

@@ -49,7 +49,7 @@ final class UpdateChecker {
             }
 
             if http.statusCode == 404 {
-                return .upToDate(checkedAt: Date())
+                return await checkLatestTagFallback(currentVersion: currentVersion)
             }
 
             guard (200...299).contains(http.statusCode) else {
@@ -100,6 +100,42 @@ final class UpdateChecker {
         } catch {
             return .error(error.localizedDescription)
         }
+    }
+
+    private func checkLatestTagFallback(currentVersion: String) async -> UpdateCheckState {
+        guard let url = URL(string: "https://api.github.com/repos/\(Self.repoOwner)/\(Self.repoName)/tags?per_page=10") else {
+            return .upToDate(checkedAt: Date())
+        }
+        var request = URLRequest(url: url)
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("IPKillSwitch/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+
+        guard let (data, response) = try? await session.data(for: request),
+              let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+              let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            return .upToDate(checkedAt: Date())
+        }
+
+        let tags = arr.compactMap { $0["name"] as? String }
+        guard let newestTag = tags.max(by: { Self.compareVersions($0, $1) < 0 }) else {
+            return .upToDate(checkedAt: Date())
+        }
+
+        let remoteVersion = Self.normalizeVersion(newestTag)
+        let localVersion = Self.normalizeVersion(currentVersion)
+        if Self.compareVersions(remoteVersion, localVersion) > 0 {
+            let info = ReleaseInfo(
+                version: remoteVersion,
+                tagName: newestTag,
+                title: newestTag,
+                notes: "",
+                htmlURL: Self.releasesPageURL,
+                downloadURL: nil,
+                publishedAt: nil
+            )
+            return .updateAvailable(info)
+        }
+        return .upToDate(checkedAt: Date())
     }
 
     static func normalizeVersion(_ raw: String) -> String {

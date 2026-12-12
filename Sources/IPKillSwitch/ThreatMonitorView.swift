@@ -26,6 +26,7 @@ private final class ThreatMonitorUIState: ObservableObject {
     @Published var selectedConnectionID: String? = nil
     @Published var pendingKill: OutboundConnectionRecord? = nil
     @Published var showListsSheet: Bool = false
+    @Published var showPersistenceSheet: Bool = false
     @Published var manualBlockIP: String = ""
 }
 
@@ -142,10 +143,21 @@ struct ThreatMonitorView: View {
                 Spacer()
 
                 Button {
+                    ui.showPersistenceSheet = true
+                } label: {
+                    Label(
+                        l10n.t("اجرای خودکار (\(monitor.suspiciousPersistenceCount))", "Persistence (\(monitor.suspiciousPersistenceCount))"),
+                        systemImage: "bolt.badge.clock"
+                    )
+                }
+                .controlSize(.small)
+                .tint(monitor.suspiciousPersistenceCount > 0 ? .orange : nil)
+
+                Button {
                     ui.showListsSheet = true
                 } label: {
                     Label(
-                        l10n.t("لیست مسدود (\(monitor.blockedIPs.count))", "Blocklist (\(monitor.blockedIPs.count))"),
+                        l10n.t("فیدها و مسدودها (\(monitor.blockedIPs.count))", "Feeds & Blocklist (\(monitor.blockedIPs.count))"),
                         systemImage: "hand.raised.fill"
                     )
                 }
@@ -216,6 +228,18 @@ struct ThreatMonitorView: View {
                                 Button(l10n.t("افزودن به لیست مورد اعتماد", "Trust Process")) {
                                     Task { await monitor.trustProcess(conn.processName, l10n: l10n) }
                                 }
+                                Divider()
+                                Button("VirusTotal (IP)") {
+                                    monitor.openVirusTotalIP(conn.remoteIP)
+                                }
+                                Button("AbuseIPDB (IP)") {
+                                    monitor.openAbuseIPDB(conn.remoteIP)
+                                }
+                                if let sha = conn.binarySHA256 {
+                                    Button("VirusTotal (SHA-256)") {
+                                        monitor.openVirusTotalHash(sha)
+                                    }
+                                }
                             }
                         }
                         .listStyle(.inset(alternatesRowBackgrounds: true))
@@ -233,9 +257,13 @@ struct ThreatMonitorView: View {
                         onUnblockIP: { Task { await monitor.unblockIP(conn.remoteIP, l10n: l10n) } },
                         onKill: { ui.pendingKill = conn },
                         onTrust: { Task { await monitor.trustProcess(conn.processName, l10n: l10n) } },
-                        onReveal: { monitor.revealInFinder(path: conn.executablePath) }
+                        onReveal: { monitor.revealInFinder(path: conn.executablePath) },
+                        onVirusTotalIP: { monitor.openVirusTotalIP(conn.remoteIP) },
+                        onVirusTotalHash: { sha in monitor.openVirusTotalHash(sha) },
+                        onAbuseIPDB: { monitor.openAbuseIPDB(conn.remoteIP) },
+                        onRevealPersistence: { path in monitor.revealInFinder(path: path) }
                     )
-                    .frame(minWidth: 300, idealWidth: 340, maxWidth: 420)
+                    .frame(minWidth: 310, idealWidth: 350, maxWidth: 430)
                 } else {
                     VStack(spacing: 10) {
                         Image(systemName: "magnifyingglass.circle")
@@ -280,7 +308,11 @@ struct ThreatMonitorView: View {
         }
         .sheet(isPresented: $ui.showListsSheet) {
             ThreatListsSheet(monitor: monitor, ui: ui, l10n: l10n)
-                .frame(minWidth: 480, minHeight: 380)
+                .frame(minWidth: 560, minHeight: 480)
+        }
+        .sheet(isPresented: $ui.showPersistenceSheet) {
+            PersistenceAuditSheet(monitor: monitor, ui: ui, l10n: l10n)
+                .frame(minWidth: 620, minHeight: 460)
         }
     }
 }
@@ -357,6 +389,15 @@ private struct ThreatConnectionRow: View {
                             .foregroundColor(.red)
                             .cornerRadius(4)
                     }
+                    if connection.persistenceEntry != nil {
+                        Text(l10n.t("خوداجرا", "PERSISTENT"))
+                            .font(.system(size: 9, weight: .bold))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Color.purple.opacity(0.2))
+                            .foregroundColor(.purple)
+                            .cornerRadius(4)
+                    }
                 }
                 HStack(spacing: 5) {
                     Circle()
@@ -376,9 +417,17 @@ private struct ThreatConnectionRow: View {
                     .font(.system(.caption, design: .monospaced))
                     .lineLimit(1)
                     .environment(\.layoutDirection, .leftToRight)
-                Text("\(connection.protocolType) • \(connection.state)")
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
+                HStack(spacing: 6) {
+                    if let geo = connection.geoIP {
+                        Text(geo.shortSummary)
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                    }
+                    Text("\(connection.protocolType) • \(connection.state)")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
             }
 
             VStack(alignment: .trailing, spacing: 2) {
@@ -405,6 +454,10 @@ private struct ThreatInspectorPanel: View {
     let onKill: () -> Void
     let onTrust: () -> Void
     let onReveal: () -> Void
+    let onVirusTotalIP: () -> Void
+    let onVirusTotalHash: (String) -> Void
+    let onAbuseIPDB: () -> Void
+    let onRevealPersistence: (String) -> Void
 
     var body: some View {
         ScrollView {
@@ -461,6 +514,42 @@ private struct ThreatInspectorPanel: View {
                         }
                         .buttonStyle(.bordered)
                     }
+
+                    HStack(spacing: 6) {
+                        Button("VirusTotal IP", action: onVirusTotalIP)
+                            .controlSize(.small)
+                            .frame(maxWidth: .infinity)
+                        Button("AbuseIPDB", action: onAbuseIPDB)
+                            .controlSize(.small)
+                            .frame(maxWidth: .infinity)
+                        if let sha = connection.binarySHA256 {
+                            Button("VT Hash") { onVirusTotalHash(sha) }
+                                .controlSize(.small)
+                                .frame(maxWidth: .infinity)
+                        }
+                    }
+                }
+
+                if let persist = connection.persistenceEntry {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Label(l10n.t("اجرای خودکار شناسایی شد (\(persist.scope.title(l10n: l10n)))", "Persistence Detected (\(persist.scope.title(l10n: l10n)))"), systemImage: "bolt.badge.clock")
+                                .font(.caption.bold())
+                                .foregroundColor(.purple)
+                            Spacer()
+                            Button(l10n.t("نمایش Plist", "Reveal Plist")) {
+                                onRevealPersistence(persist.plistPath)
+                            }
+                            .controlSize(.mini)
+                        }
+                        Text(persist.plistPath)
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundColor(.secondary)
+                            .textSelection(.enabled)
+                            .environment(\.layoutDirection, .leftToRight)
+                    }
+                    .padding(8)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.purple.opacity(0.10)))
                 }
 
                 Divider()
@@ -509,12 +598,34 @@ private struct ThreatInspectorPanel: View {
                     InfoLine(label: "PID / User", value: "\(connection.pid) (\(connection.user))")
                     InfoLine(label: l10n.t("امضا", "Signature"), value: connection.signatureStatus.displayName(l10n: l10n))
                     InfoLine(label: l10n.t("مقصد", "Remote"), value: "\(connection.remoteIP):\(connection.remotePort)")
+                    if let geo = connection.geoIP {
+                        InfoLine(label: l10n.t("موقعیت", "GeoIP"), value: "\(geo.flagEmoji) \(geo.locationLine)")
+                        if !geo.org.isEmpty || !geo.isp.isEmpty {
+                            InfoLine(label: l10n.t("سازمان / ISP", "Org / ISP"), value: !geo.org.isEmpty ? geo.org : geo.isp)
+                        }
+                        if !geo.asn.isEmpty {
+                            InfoLine(label: "ASN", value: geo.asn)
+                        }
+                    }
                     if let host = connection.remoteHostname {
                         InfoLine(label: l10n.t("دامنه", "Hostname"), value: host)
                     }
                     InfoLine(label: l10n.t("ارسالی (↑)", "Sent (↑)"), value: connection.formattedBytesOut)
                     InfoLine(label: l10n.t("دریافتی (↓)", "Received (↓)"), value: connection.formattedBytesIn)
                     InfoLine(label: l10n.t("تکرار اتصال", "Intervals"), value: "\(connection.beaconCount)x")
+
+                    if let sha = connection.binarySHA256 {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Binary SHA-256")
+                                .font(.caption2.bold())
+                                .foregroundColor(.secondary)
+                            Text(sha)
+                                .font(.system(.caption2, design: .monospaced))
+                                .textSelection(.enabled)
+                                .environment(\.layoutDirection, .leftToRight)
+                        }
+                        .padding(.top, 4)
+                    }
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text(l10n.t("مسیر فایل اجرایی", "Executable Path"))
@@ -561,7 +672,7 @@ private struct ThreatListsSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text(l10n.t("مدیریت IPهای مسدود و برنامه‌های مورد اعتماد", "Manage Blocked IPs & Trusted Processes"))
+                Text(l10n.t("فیدهای Threat Intelligence، IPهای مسدود و لیست سفید", "Threat Intel Feeds, Blocked IPs & Trusted Processes"))
                     .font(.headline)
                 Spacer()
                 Button(l10n.t("بستن", "Done")) {
@@ -569,6 +680,69 @@ private struct ThreatListsSheet: View {
                 }
                 .buttonStyle(.borderedProminent)
             }
+
+            // Auto-Block Critical Threats Toggle
+            Toggle(isOn: $monitor.autoBlockCriticalThreats) {
+                Text(l10n.t("مسدودسازی خودکار IP تهدیدهای بحرانی (امتیاز ≥ ۶۰)", "Auto-Block Critical Threat IPs (Score ≥ 60)"))
+                    .font(.subheadline.weight(.medium))
+            }
+
+            // Threat Intelligence Feeds
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Label(l10n.t("فیدهای خودکار شناسایی بدافزار (\(monitor.downloadedFeedIPs.count) شاخص)", "Auto-Updating Threat Intel Feeds (\(monitor.downloadedFeedIPs.count) indicators)"), systemImage: "antenna.radiowaves.left.and.right")
+                        .font(.subheadline.bold())
+                    Spacer()
+                    Button {
+                        Task { await monitor.updateThreatFeeds(l10n: l10n) }
+                    } label: {
+                        HStack(spacing: 4) {
+                            if monitor.isUpdatingFeeds {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Image(systemName: "arrow.triangle.2.circlepath")
+                            }
+                            Text(l10n.t("به‌روزرسانی فیدها", "Update Feeds"))
+                        }
+                    }
+                    .controlSize(.small)
+                    .disabled(monitor.isUpdatingFeeds)
+                }
+
+                ForEach(monitor.threatFeeds) { feed in
+                    HStack(spacing: 8) {
+                        Toggle("", isOn: Binding(
+                            get: { feed.isEnabled },
+                            set: { monitor.toggleThreatFeed(id: feed.id, enabled: $0, l10n: l10n) }
+                        ))
+                        .labelsHidden()
+                        VStack(alignment: .leading, spacing: 1) {
+                            HStack(spacing: 6) {
+                                Text(feed.name).font(.caption.bold())
+                                if feed.entryCount > 0 {
+                                    Text("\(feed.entryCount)")
+                                        .font(.caption2.monospaced())
+                                        .padding(.horizontal, 5)
+                                        .background(Color.orange.opacity(0.18))
+                                        .foregroundColor(.orange)
+                                        .cornerRadius(4)
+                                }
+                            }
+                            Text(l10n.t(feed.descriptionFA, feed.descriptionEN))
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                        }
+                        Spacer()
+                        if let err = feed.lastError {
+                            Text(err).font(.caption2).foregroundColor(.red).lineLimit(1)
+                        } else if let updated = feed.lastUpdated {
+                            Text(updated, style: .relative).font(.caption2).foregroundColor(.secondary)
+                        }
+                    }
+                }
+            }
+            .padding(10)
+            .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .controlBackgroundColor)))
 
             HStack {
                 TextField(l10n.t("افزودن IP برای مسدودسازی...", "Enter IP to block..."), text: $ui.manualBlockIP)
@@ -618,5 +792,125 @@ private struct ThreatListsSheet: View {
             }
         }
         .padding(18)
+        .environment(\.layoutDirection, l10n.lang.isRTL ? .rightToLeft : .leftToRight)
+    }
+}
+
+private final class PersistenceSheetUIState: ObservableObject {
+    @Published var onlySuspicious: Bool = false
+    @Published var searchText: String = ""
+}
+
+private struct PersistenceAuditSheet: View {
+    @ObservedObject var monitor: ThreatMonitorController
+    @ObservedObject var ui: ThreatMonitorUIState
+    @StateObject private var sheetUI = PersistenceSheetUIState()
+    let l10n: L10n
+
+    private var filtered: [PersistenceEntry] {
+        monitor.persistenceItems.filter { item in
+            if sheetUI.onlySuspicious && !item.isSuspicious { return false }
+            let q = sheetUI.searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !q.isEmpty {
+                return item.label.lowercased().contains(q)
+                    || item.executablePath.lowercased().contains(q)
+                    || item.plistPath.lowercased().contains(q)
+            }
+            return true
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label(l10n.t("بررسی اجرای خودکار سیستم (LaunchAgents / Daemons / Cron)", "Persistence Auditor (LaunchAgents / Daemons / Cron)"), systemImage: "bolt.badge.clock")
+                    .font(.headline)
+                Spacer()
+                Button {
+                    Task { await monitor.scanPersistence() }
+                } label: {
+                    if monitor.isScanningPersistence {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Label(l10n.t("اسکن مجدد", "Rescan"), systemImage: "arrow.clockwise")
+                    }
+                }
+                .controlSize(.small)
+                .disabled(monitor.isScanningPersistence)
+
+                Button(l10n.t("بستن", "Done")) {
+                    ui.showPersistenceSheet = false
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+
+            HStack(spacing: 10) {
+                Toggle(l10n.t("فقط موارد مشکوک", "Suspicious Only"), isOn: $sheetUI.onlySuspicious)
+                    .toggleStyle(.checkbox)
+                TextField(l10n.t("جستجو در فایل‌ها و مسیرها...", "Search labels or paths..."), text: $sheetUI.searchText)
+                    .textFieldStyle(.roundedBorder)
+            }
+
+            if filtered.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "checkmark.shield.fill")
+                        .font(.system(size: 32))
+                        .foregroundColor(.green)
+                    Text(l10n.t("مورد مشکوک یا مطابقی یافت نشد", "No matching persistence entries"))
+                        .font(.headline)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List(filtered) { item in
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: item.isSuspicious ? "exclamationmark.triangle.fill" : "bolt.circle.fill")
+                            .foregroundColor(item.isSuspicious ? .red : item.scope.color)
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                Text(item.label).font(.caption.bold())
+                                Text(item.scope.title(l10n: l10n))
+                                    .font(.caption2)
+                                    .padding(.horizontal, 5)
+                                    .background(item.scope.color.opacity(0.16))
+                                    .foregroundColor(item.scope.color)
+                                    .cornerRadius(4)
+                                if item.keepAlive {
+                                    Text("KeepAlive")
+                                        .font(.caption2)
+                                        .foregroundColor(.orange)
+                                }
+                            }
+                            if !item.executablePath.isEmpty {
+                                Text(item.executablePath)
+                                    .font(.system(.caption2, design: .monospaced))
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(2)
+                                    .environment(\.layoutDirection, .leftToRight)
+                            }
+                            if let fa = item.suspicionReasonFA, let en = item.suspicionReasonEN {
+                                Text(l10n.t(fa, en))
+                                    .font(.caption2)
+                                    .foregroundColor(.red)
+                            }
+                        }
+                        Spacer()
+                        if item.scope != .cronJob {
+                            Button(l10n.t("نمایش", "Reveal")) {
+                                monitor.revealInFinder(path: item.plistPath)
+                            }
+                            .controlSize(.mini)
+                            Button(l10n.t("غیرفعال", "Unload"), role: .destructive) {
+                                Task { await monitor.unloadPersistence(item, l10n: l10n) }
+                            }
+                            .controlSize(.mini)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        }
+        .padding(18)
+        .environment(\.layoutDirection, l10n.lang.isRTL ? .rightToLeft : .leftToRight)
     }
 }

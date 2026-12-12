@@ -22,6 +22,9 @@ final class AppCoordinator: ObservableObject {
             if oldValue.pingStabilityHost != settings.pingStabilityHost {
                 resetPingStabilityStats()
             }
+            if oldValue.panicHotkeyEnabled != settings.panicHotkeyEnabled {
+                configurePanicHotkey()
+            }
         }
     }
     @Published var archive: [IPArchiveEntry] = []
@@ -100,6 +103,7 @@ final class AppCoordinator: ObservableObject {
         engine.requestNotificationPermission()
 
         currentWiFiDevice = inspector.detectWiFiDevice()
+        configurePanicHotkey()
         startMonitoring()
 
         DispatchQueue.main.async { [weak self] in
@@ -112,6 +116,22 @@ final class AppCoordinator: ObservableObject {
         if settings.widgetPosX != x || settings.widgetPosY != y {
             settings.widgetPosX = x
             settings.widgetPosY = y
+        }
+    }
+
+    func configurePanicHotkey() {
+        if settings.panicHotkeyEnabled {
+            GlobalHotkeyManager.shared.register { [weak self] in
+                guard let self else { return }
+                NSSound.beep()
+                if self.protectionState == .triggered {
+                    self.restoreNetworkAndDisarm()
+                } else {
+                    self.triggerManualKillSwitch()
+                }
+            }
+        } else {
+            GlobalHotkeyManager.shared.unregister()
         }
     }
 

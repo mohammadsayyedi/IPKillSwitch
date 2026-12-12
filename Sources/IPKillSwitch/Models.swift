@@ -2,11 +2,11 @@ import Foundation
 
 enum AppInfo {
     static var version: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.6.0"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.7.0"
     }
 
     static var build: String {
-        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "12"
+        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "13"
     }
 
     static var fullVersion: String {
@@ -380,6 +380,7 @@ struct AppSettings: Codable, Equatable {
     var monitorOnlyPlaySound: Bool = true
     var smartAutoRestore: Bool = false
     var relaunchKilledAppsOnRestore: Bool = true
+    var panicHotkeyEnabled: Bool = true
 
     init() {}
 
@@ -424,6 +425,7 @@ struct AppSettings: Codable, Equatable {
         monitorOnlyPlaySound = try c.decodeIfPresent(Bool.self, forKey: .monitorOnlyPlaySound) ?? true
         smartAutoRestore = try c.decodeIfPresent(Bool.self, forKey: .smartAutoRestore) ?? false
         relaunchKilledAppsOnRestore = try c.decodeIfPresent(Bool.self, forKey: .relaunchKilledAppsOnRestore) ?? true
+        panicHotkeyEnabled = try c.decodeIfPresent(Bool.self, forKey: .panicHotkeyEnabled) ?? true
     }
 }
 

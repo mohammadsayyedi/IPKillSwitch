@@ -109,16 +109,19 @@ struct OutboundConnectionRecord: Identifiable, Hashable {
     let pid: Int32
     let processName: String
     let executablePath: String
+    let binarySHA256: String?
     let user: String
     let protocolType: String
     let localEndpoint: String
     let remoteIP: String
     let remotePort: Int
     let remoteHostname: String?
+    let geoIP: RemoteGeoIPInfo?
     let state: String
     let bytesOut: UInt64
     let bytesIn: UInt64
     let signatureStatus: ThreatSignatureStatus
+    let persistenceEntry: PersistenceEntry?
     let threatScore: Int
     let severity: ThreatSeverity
     let reasons: [ThreatReasonItem]
@@ -149,6 +152,8 @@ actor ThreatScannerService {
     private var dnsCache: [String: String] = [:]
     private var dnsInFlight: Set<String> = []
     private var beaconTracker: [String: Int] = [:]
+    private let geoIPService = RemoteGeoIPService()
+    private let hashService = BinaryHashService()
 
     static let suspiciousPorts: [Int: (fa: String, en: String)] = [
         4444: ("پورت پیش‌فرض Metasploit / Reverse Shell", "Metasploit / Reverse Shell default port"),
@@ -250,7 +255,8 @@ actor ThreatScannerService {
         threatFeedIPs: Set<String>,
         blockedIPs: Set<String>,
         antiTunnelGuardEnabled: Bool = true,
-        allowedVPNServerIP: String = ""
+        allowedVPNServerIP: String = "",
+        persistenceItems: [PersistenceEntry] = []
     ) async -> [OutboundConnectionRecord] {
         async let lsofTask = Self.runCommand("/usr/sbin/lsof", arguments: ["-i", "-n", "-P", "-F", "pcLnPT"], timeout: 5.0)
         async let nettopTask = fetchProcessTraffic()
@@ -305,6 +311,20 @@ actor ThreatScannerService {
             }
         }
 
+        // Map persistence items by executable path
+        var persistenceByPath: [String: PersistenceEntry] = [:]
+        for p in persistenceItems where !p.executablePath.isEmpty {
+            persistenceByPath[p.executablePath] = p
+        }
+
+        // Compute cached SHA-256 hashes for unique paths
+        var shaByPath: [String: String] = [:]
+        for path in uniquePaths {
+            if let sha = await hashService.sha256(for: path) {
+                shaByPath[path] = sha
+            }
+        }
+
         let now = Date()
         var records: [OutboundConnectionRecord] = []
 
@@ -312,6 +332,8 @@ actor ThreatScannerService {
             let connID = "\(entry.pid)-\(entry.proto)-\(entry.remoteIP):\(entry.remotePort)"
             let execPath = pathByPID[entry.pid] ?? entry.command
             let sig = sigByPath[execPath] ?? .unknown
+            let sha = shaByPath[execPath]
+            let persistence = persistenceByPath[execPath]
 
             let beaconKey = "\(entry.pid)-\(entry.remoteIP)"
             let beaconCount = (beaconTracker[beaconKey] ?? 0) + 1
@@ -319,6 +341,7 @@ actor ThreatScannerService {
 
             let traffic = trafficByPID[entry.pid] ?? (bytesIn: 0, bytesOut: 0)
             let hostname = getCachedHostnameOrResolveAsync(ip: entry.remoteIP)
+            let geoIP = await geoIPService.getCachedOrFetchAsync(ip: entry.remoteIP)
 
             let (score, severity, reasons) = evaluateThreat(
                 processName: entry.command,
@@ -343,16 +366,19 @@ actor ThreatScannerService {
                 pid: entry.pid,
                 processName: entry.command,
                 executablePath: execPath,
+                binarySHA256: sha,
                 user: entry.user,
                 protocolType: entry.proto,
                 localEndpoint: entry.localEndpoint,
                 remoteIP: entry.remoteIP,
                 remotePort: entry.remotePort,
                 remoteHostname: hostname,
+                geoIP: geoIP,
                 state: entry.state,
                 bytesOut: traffic.bytesOut,
                 bytesIn: traffic.bytesIn,
                 signatureStatus: sig,
+                persistenceEntry: persistence,
                 threatScore: score,
                 severity: severity,
                 reasons: reasons,
@@ -830,6 +856,20 @@ final class ThreatMonitorController: ObservableObject {
     ] {
         didSet { UserDefaults.standard.set(Array(threatFeedIPs), forKey: "ipks_threat_feed_ips") }
     }
+    @Published var threatFeeds: [ThreatFeedItem] = ThreatFeedItem.defaults {
+        didSet {
+            if let data = try? JSONEncoder().encode(threatFeeds) {
+                UserDefaults.standard.set(data, forKey: "ipks_threat_feeds_v27")
+            }
+        }
+    }
+    @Published var downloadedFeedIPs: Set<String> = []
+    @Published var isUpdatingFeeds: Bool = false
+    @Published var persistenceItems: [PersistenceEntry] = []
+    @Published var isScanningPersistence: Bool = false
+    @Published var autoBlockCriticalThreats: Bool = false {
+        didSet { UserDefaults.standard.set(autoBlockCriticalThreats, forKey: "ipks_auto_block_critical") }
+    }
 
     private let scanner = ThreatScannerService()
     private var timer: Timer?
@@ -839,6 +879,7 @@ final class ThreatMonitorController: ObservableObject {
     var suspiciousCount: Int { connections.filter { $0.severity == .suspicious }.count }
     var criticalCount: Int { connections.filter { $0.severity == .critical }.count }
     var totalThreatCount: Int { suspiciousCount + criticalCount }
+    var suspiciousPersistenceCount: Int { persistenceItems.filter(\.isSuspicious).count }
     var unsignedExternalCount: Int {
         connections.filter { !$0.signatureStatus.isTrustedSignature && !ThreatScannerService.isPrivateOrLocalIP($0.remoteIP) }.count
     }
@@ -853,9 +894,19 @@ final class ThreatMonitorController: ObservableObject {
         if let saved = ud.stringArray(forKey: "ipks_threat_blocked_ips") { blockedIPs = Set(saved) }
         if let saved = ud.stringArray(forKey: "ipks_threat_trusted_procs") { trustedProcesses = Set(saved) }
         if let saved = ud.stringArray(forKey: "ipks_threat_feed_ips") { threatFeedIPs = Set(saved) }
+        autoBlockCriticalThreats = ud.bool(forKey: "ipks_auto_block_critical")
+        if let data = ud.data(forKey: "ipks_threat_feeds_v27"),
+           let decoded = try? JSONDecoder().decode([ThreatFeedItem].self, from: data),
+           !decoded.isEmpty {
+            threatFeeds = decoded
+        }
+        downloadedFeedIPs = ThreatIntelFeedManager.loadCached(for: threatFeeds)
 
         restartTimer()
-        Task { await scanNow() }
+        Task {
+            await scanPersistence()
+            await scanNow()
+        }
     }
 
     func restartTimer() {
@@ -888,15 +939,29 @@ final class ThreatMonitorController: ObservableObject {
         let autoKill = ud.bool(forKey: "ipks_antitunnel_autokill")
         let allowedVPN = ud.string(forKey: "ipks_antitunnel_vpn_ip") ?? ""
 
+        let combinedFeeds = threatFeedIPs.union(downloadedFeedIPs)
         let scanned = await scanner.scan(
             trustedProcesses: trustedProcesses,
-            threatFeedIPs: threatFeedIPs,
+            threatFeedIPs: combinedFeeds,
             blockedIPs: blockedIPs,
             antiTunnelGuardEnabled: guardEnabled,
-            allowedVPNServerIP: allowedVPN
+            allowedVPNServerIP: allowedVPN,
+            persistenceItems: persistenceItems
         )
         connections = scanned
         lastScanDate = Date()
+
+        if autoBlockCriticalThreats {
+            for conn in scanned where conn.severity == .critical {
+                if !blockedIPs.contains(conn.remoteIP),
+                   !ThreatScannerService.isPrivateOrLocalIP(conn.remoteIP),
+                   !trustedProcesses.contains(conn.processName) {
+                    blockedIPs.insert(conn.remoteIP)
+                    _ = await applyThreatBlocklistToPF()
+                    lastActionMessage = "Auto-blocked critical threat IP \(conn.remoteIP) (\(conn.processName))"
+                }
+            }
+        }
 
         if guardEnabled && autoKill {
             var killedPIDs = Set<Int32>()
@@ -979,5 +1044,62 @@ final class ThreatMonitorController: ObservableObject {
     func revealInFinder(path: String) {
         guard !path.isEmpty, FileManager.default.fileExists(atPath: path) else { return }
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+    }
+
+    func updateThreatFeeds(l10n: L10n) async {
+        guard !isUpdatingFeeds else { return }
+        isUpdatingFeeds = true
+        defer { isUpdatingFeeds = false }
+        let (updated, combined) = await ThreatIntelFeedManager.update(threatFeeds)
+        threatFeeds = updated
+        downloadedFeedIPs = combined
+        lastActionMessage = l10n.t(
+            "فیدهای Threat Intelligence آپدیت شدند (\(combined.count) شاخص فعال).",
+            "Threat Intelligence feeds updated (\(combined.count) active indicators)."
+        )
+        await scanNow()
+    }
+
+    func toggleThreatFeed(id: String, enabled: Bool, l10n: L10n) {
+        if let idx = threatFeeds.firstIndex(where: { $0.id == id }) {
+            threatFeeds[idx].isEnabled = enabled
+            downloadedFeedIPs = ThreatIntelFeedManager.loadCached(for: threatFeeds)
+            if enabled {
+                Task { await updateThreatFeeds(l10n: l10n) }
+            }
+        }
+    }
+
+    func scanPersistence() async {
+        guard !isScanningPersistence else { return }
+        isScanningPersistence = true
+        defer { isScanningPersistence = false }
+        persistenceItems = await PersistenceAuditor.scanAll()
+    }
+
+    func unloadPersistence(_ item: PersistenceEntry, l10n: L10n) async {
+        let (ok, msg) = await PersistenceAuditor.unload(item)
+        lastActionMessage = ok
+            ? l10n.t("آیتم \(item.label) غیرفعال شد.", "Unloaded \(item.label).")
+            : msg
+        await scanPersistence()
+    }
+
+    func openVirusTotalIP(_ ip: String) {
+        if let url = URL(string: "https://www.virustotal.com/gui/ip-address/\(ip)") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    func openVirusTotalHash(_ sha256: String) {
+        if let url = URL(string: "https://www.virustotal.com/gui/file/\(sha256)") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    func openAbuseIPDB(_ ip: String) {
+        if let url = URL(string: "https://www.abuseipdb.com/check/\(ip)") {
+            NSWorkspace.shared.open(url)
+        }
     }
 }
