@@ -1,8 +1,8 @@
-# IPKillSwitch v2.0 for macOS
+# IPKillSwitch v2.7.0 for macOS
 
 A native macOS SwiftUI **Zero-Leak Network Kill Switch**, **Outbound Threat / Trojan & Bot Monitor**, and **Persistence Auditor**.
 
-## What's New in v2.0
+## What's New in v2.7.0
 
 1. **Zero-Leak Kill Switch & Instant Protection (`Kill Switch` tab)**
    - **Instant VPN Drop Detection (`NWPathMonitor`)**: Detects `utun*`, `ipsec*`, `ppp*`, and `wg*` drops in milliseconds instead of waiting for polling intervals.

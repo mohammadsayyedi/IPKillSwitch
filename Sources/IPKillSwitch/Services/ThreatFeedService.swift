@@ -76,7 +76,7 @@ enum ThreatFeedService {
         var req = URLRequest(url: url)
         req.timeoutInterval = 12.0
         req.cachePolicy = .reloadIgnoringLocalCacheData
-        req.setValue("IPKillSwitch-macOS/2.0", forHTTPHeaderField: "User-Agent")
+        req.setValue("IPKillSwitch-macOS/2.7.0", forHTTPHeaderField: "User-Agent")
 
         do {
             let (data, response) = try await URLSession.shared.data(for: req)

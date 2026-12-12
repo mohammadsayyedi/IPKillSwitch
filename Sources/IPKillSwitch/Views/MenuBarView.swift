@@ -8,7 +8,7 @@ struct MenuBarView: View {
             HStack {
                 Image(systemName: appState.killSwitchActive ? "hand.raised.shield.fill" : "shield.checkered")
                     .foregroundColor(appState.killSwitchActive ? .red : .green)
-                Text(appState.killSwitchActive ? "Kill Switch ACTIVE" : "IPKillSwitch v2.0")
+                Text(appState.killSwitchActive ? "Kill Switch ACTIVE" : "IPKillSwitch v2.7.0")
                     .font(.headline)
                 Spacer()
                 if appState.isHelperInstalled {
