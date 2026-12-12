@@ -182,6 +182,46 @@ actor ThreatScannerService {
         "osascript", "bash", "sh", "zsh", "php", "socat", "ssh", "scp", "rsync"
     ]
 
+    static let tunnelBypassProcesses: Set<String> = [
+        "ngrok", "cloudflared", "frpc", "frps", "chisel", "bore", "localtunnel",
+        "tor", "v2ray", "xray", "sing-box", "clash", "clash-meta", "mihomo",
+        "ss-local", "sslocal", "shadowsocks", "trojan", "trojan-go",
+        "hysteria", "hysteria2", "naive", "autossh", "socat", "stunnel",
+        "tailscaled", "zerotier-one", "warp-svc", "psiphon", "lantern",
+        "wireguard-go", "openvpn", "nekoray", "hiddify", "v2rayn", "proxychains4"
+    ]
+
+    static let tunnelBypassPorts: [Int: (fa: String, en: String)] = [
+        1080: ("پورت پروکسی SOCKS4/5", "SOCKS4/5 proxy tunnel port"),
+        1081: ("پورت جایگزین SOCKS", "Alternate SOCKS proxy port"),
+        1194: ("پورت تونل OpenVPN", "OpenVPN tunnel port"),
+        1701: ("پورت تونل L2TP", "L2TP VPN tunnel port"),
+        1723: ("پورت تونل PPTP", "PPTP VPN tunnel port"),
+        2408: ("پورت تونل Cloudflare WARP", "Cloudflare WARP tunnel port"),
+        3128: ("پورت پروکسی HTTP/HTTPS", "HTTP/HTTPS proxy port"),
+        4500: ("پورت تونل IPsec NAT-T", "IPsec NAT-T tunnel port"),
+        7890: ("پورت پروکسی Clash", "Clash proxy tunnel port"),
+        7891: ("پورت SOCKS کلش", "Clash SOCKS tunnel port"),
+        8118: ("پورت پروکسی Privoxy", "Privoxy HTTP proxy port"),
+        8388: ("پورت Shadowsocks", "Shadowsocks tunnel port"),
+        853: ("پورت دور زدن DNS (DoT)", "DNS-over-TLS (DoT) bypass port"),
+        9050: ("پورت پروکسی Tor SOCKS", "Tor SOCKS proxy port"),
+        9150: ("پورت Tor Browser", "Tor Browser SOCKS port"),
+        10808: ("پورت V2Ray / Xray SOCKS", "V2Ray / Xray SOCKS port"),
+        10809: ("پورت V2Ray / Xray HTTP", "V2Ray / Xray HTTP port"),
+        51820: ("پورت تونل WireGuard", "WireGuard VPN tunnel port")
+    ]
+
+    nonisolated static func isTunnelBypassProcess(_ processName: String, executablePath: String = "") -> Bool {
+        let lowerName = processName.lowercased()
+        if tunnelBypassProcesses.contains(lowerName) { return true }
+        if !executablePath.isEmpty {
+            let last = (executablePath as NSString).lastPathComponent.lowercased()
+            if tunnelBypassProcesses.contains(last) { return true }
+        }
+        return false
+    }
+
     nonisolated static func isPrivateOrLocalIP(_ ip: String) -> Bool {
         if ip == "127.0.0.1" || ip == "::1" || ip == "localhost" { return true }
         if ip.hasPrefix("10.") || ip.hasPrefix("192.168.") || ip.hasPrefix("169.254.") { return true }
@@ -208,7 +248,9 @@ actor ThreatScannerService {
     func scan(
         trustedProcesses: Set<String>,
         threatFeedIPs: Set<String>,
-        blockedIPs: Set<String>
+        blockedIPs: Set<String>,
+        antiTunnelGuardEnabled: Bool = true,
+        allowedVPNServerIP: String = ""
     ) async -> [OutboundConnectionRecord] {
         async let lsofTask = Self.runCommand("/usr/sbin/lsof", arguments: ["-i", "-n", "-P", "-F", "pcLnPT"], timeout: 5.0)
         async let nettopTask = fetchProcessTraffic()
@@ -291,7 +333,9 @@ actor ThreatScannerService {
                 beaconCount: beaconCount,
                 trustedProcesses: trustedProcesses,
                 threatFeedIPs: threatFeedIPs,
-                blockedIPs: blockedIPs
+                blockedIPs: blockedIPs,
+                antiTunnelGuardEnabled: antiTunnelGuardEnabled,
+                allowedVPNServerIP: allowedVPNServerIP
             )
 
             records.append(OutboundConnectionRecord(
@@ -337,7 +381,9 @@ actor ThreatScannerService {
         beaconCount: Int,
         trustedProcesses: Set<String>,
         threatFeedIPs: Set<String>,
-        blockedIPs: Set<String>
+        blockedIPs: Set<String>,
+        antiTunnelGuardEnabled: Bool,
+        allowedVPNServerIP: String
     ) -> (Int, ThreatSeverity, [ThreatReasonItem]) {
         if trustedProcesses.contains(processName) || trustedProcesses.contains(executablePath) {
             return (0, .safe, [
@@ -354,6 +400,33 @@ actor ThreatScannerService {
         let isLocal = Self.isPrivateOrLocalIP(remoteIP)
         var score = 0
         var reasons: [ThreatReasonItem] = []
+
+        if antiTunnelGuardEnabled {
+            let trimmedVPN = allowedVPNServerIP.trimmingCharacters(in: .whitespacesAndNewlines)
+            let isConfiguredVPN = !trimmedVPN.isEmpty && remoteIP == trimmedVPN
+
+            if Self.isTunnelBypassProcess(processName, executablePath: executablePath) {
+                score += 65
+                reasons.append(ThreatReasonItem(
+                    titleFA: "ابزار تونل‌زنی / دور زدن VPN غیرمجاز",
+                    titleEN: "Unauthorized Self-Tunnel / Proxy Tool",
+                    detailFA: "برنامه \(processName) یک ابزار تونل‌زنی یا پروکسی است که در حال اتصال به \(remoteIP):\(remotePort) می‌باشد.",
+                    detailEN: "\(processName) is a known tunneling/proxy binary connecting to \(remoteIP):\(remotePort).",
+                    points: 65
+                ))
+            }
+
+            if !isLocal && !isConfiguredVPN, let tunnelPort = Self.tunnelBypassPorts[remotePort] {
+                score += 45
+                reasons.append(ThreatReasonItem(
+                    titleFA: "پورت تونل‌زنی / دور زدن VPN (\(remotePort))",
+                    titleEN: "VPN Bypass / Tunnel Port (\(remotePort))",
+                    detailFA: "\(tunnelPort.fa) — اتصال خروجی به \(remoteIP):\(remotePort).",
+                    detailEN: "\(tunnelPort.en) — outbound connection to \(remoteIP):\(remotePort).",
+                    points: 45
+                ))
+            }
+        }
 
         if threatFeedIPs.contains(remoteIP) || blockedIPs.contains(remoteIP) {
             score += 55
@@ -810,13 +883,33 @@ final class ThreatMonitorController: ObservableObject {
         isScanning = true
         defer { isScanning = false }
 
+        let ud = UserDefaults.standard
+        let guardEnabled = ud.object(forKey: "ipks_antitunnel_proc_guard") == nil ? true : ud.bool(forKey: "ipks_antitunnel_proc_guard")
+        let autoKill = ud.bool(forKey: "ipks_antitunnel_autokill")
+        let allowedVPN = ud.string(forKey: "ipks_antitunnel_vpn_ip") ?? ""
+
         let scanned = await scanner.scan(
             trustedProcesses: trustedProcesses,
             threatFeedIPs: threatFeedIPs,
-            blockedIPs: blockedIPs
+            blockedIPs: blockedIPs,
+            antiTunnelGuardEnabled: guardEnabled,
+            allowedVPNServerIP: allowedVPN
         )
         connections = scanned
         lastScanDate = Date()
+
+        if guardEnabled && autoKill {
+            var killedPIDs = Set<Int32>()
+            for conn in scanned {
+                guard !trustedProcesses.contains(conn.processName),
+                      !trustedProcesses.contains(conn.executablePath),
+                      ThreatScannerService.isTunnelBypassProcess(conn.processName, executablePath: conn.executablePath),
+                      !killedPIDs.contains(conn.pid) else { continue }
+                killedPIDs.insert(conn.pid)
+                _ = await ThreatScannerService.runCommand("/bin/kill", arguments: ["-9", "\(conn.pid)"])
+                lastActionMessage = "Auto-terminated unauthorized tunnel process: \(conn.processName) (PID \(conn.pid))"
+            }
+        }
     }
 
     func blockIP(_ ip: String, l10n: L10n) async {

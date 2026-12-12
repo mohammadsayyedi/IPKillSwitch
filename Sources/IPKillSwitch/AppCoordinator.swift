@@ -49,6 +49,7 @@ final class AppCoordinator: ObservableObject {
     @Published var lastKilledAppURLs: [URL] = []
 
     let threatMonitor = ThreatMonitorController()
+    let serviceBlocker = ServiceBlockerController()
 
     var dataFolderPath: String { appSupportURL.path }
 

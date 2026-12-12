@@ -2,6 +2,7 @@ import SwiftUI
 
 enum DashboardTab: String, CaseIterable, Identifiable {
     case overview
+    case blocker
     case threats
     case sites
     case traffic
@@ -61,6 +62,8 @@ struct DashboardView: View {
                 Picker("", selection: $ui.selectedTab) {
                     Label(l10n.t("وضعیت", "Status"), systemImage: "shield.lefthalf.filled")
                         .tag(DashboardTab.overview)
+                    Label(l10n.t("AI و ضد تونل", "AI & Anti-Tunnel"), systemImage: "cpu.fill")
+                        .tag(DashboardTab.blocker)
                     Label(l10n.t("تهدیدها و بات", "Threats & Bots"), systemImage: "exclamationmark.shield.fill")
                         .tag(DashboardTab.threats)
                     Label(l10n.t("DNS و سایت‌ها", "DNS & Sites"), systemImage: "antenna.radiowaves.left.and.right")
@@ -73,7 +76,7 @@ struct DashboardView: View {
                         .tag(DashboardTab.settings)
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 600)
+                .frame(width: 680)
 
                 Spacer()
 
@@ -160,6 +163,8 @@ struct DashboardView: View {
                 switch ui.selectedTab {
                 case .overview:
                     overviewContent
+                case .blocker:
+                    ServiceBlockerView(coordinator: coordinator, blocker: coordinator.serviceBlocker)
                 case .threats:
                     ThreatMonitorView(coordinator: coordinator, monitor: coordinator.threatMonitor)
                 case .sites:
