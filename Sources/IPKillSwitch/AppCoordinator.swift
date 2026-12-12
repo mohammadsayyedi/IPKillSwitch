@@ -53,6 +53,7 @@ final class AppCoordinator: ObservableObject {
 
     let threatMonitor = ThreatMonitorController()
     let serviceBlocker = ServiceBlockerController()
+    let systemTelemetry = SystemTelemetryController()
 
     var dataFolderPath: String { appSupportURL.path }
 
@@ -1113,6 +1114,32 @@ final class AppCoordinator: ObservableObject {
             NSWorkspace.shared.open(info.downloadURL ?? info.htmlURL)
         } else {
             NSWorkspace.shared.open(UpdateChecker.releasesPageURL)
+        }
+    }
+
+    func installLatestRelease() {
+        guard case .updateAvailable(let info) = updateState else { return }
+        guard info.downloadURL != nil else {
+            openReleasePage()
+            return
+        }
+        updateState = .downloading(progress: 0)
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let appURL = try await self.updateChecker.downloadAndPrepareInstall(release: info) { progress in
+                    Task { @MainActor [weak self] in
+                        self?.updateState = .downloading(progress: progress)
+                    }
+                }
+                self.updateState = .installing
+                self.systemTelemetry.saveToDisk()
+                try self.updateChecker.launchSwapAndRelaunch(newAppURL: appURL)
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                NSApplication.shared.terminate(nil)
+            } catch {
+                self.updateState = .error(error.localizedDescription)
+            }
         }
     }
 

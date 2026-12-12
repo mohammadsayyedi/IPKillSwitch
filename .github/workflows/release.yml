@@ -1,0 +1,29 @@
+name: Release macOS App
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build IPKillSwitch.app & release zip
+        run: |
+          chmod +x build_app.sh
+          ./build_app.sh
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: IPKillSwitch ${{ github.ref_name }}
+          generate_release_notes: true
+          files: releases/IPKillSwitch-v*-macOS-arm64.zip

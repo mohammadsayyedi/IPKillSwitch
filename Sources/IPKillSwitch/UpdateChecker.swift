@@ -15,6 +15,8 @@ enum UpdateCheckState: Equatable {
     case checking
     case upToDate(checkedAt: Date)
     case updateAvailable(ReleaseInfo)
+    case downloading(progress: Double)
+    case installing
     case error(String)
 }
 
@@ -136,6 +138,144 @@ final class UpdateChecker {
             return .updateAvailable(info)
         }
         return .upToDate(checkedAt: Date())
+    }
+
+    /// Downloads the release .zip asset, extracts IPKillSwitch.app, and spawns a helper to swap & relaunch.
+    func downloadAndPrepareInstall(
+        release: ReleaseInfo,
+        onProgress: @escaping @Sendable (Double) -> Void
+    ) async throws -> URL {
+        guard let downloadURL = release.downloadURL else {
+            throw NSError(domain: "UpdateChecker", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "No .zip release bundle attached to \(release.tagName)."
+            ])
+        }
+
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("IPKillSwitch-Update-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+
+        let zipPath = tempRoot.appendingPathComponent("update.zip")
+        let extractDir = tempRoot.appendingPathComponent("extracted", isDirectory: true)
+        try FileManager.default.createDirectory(at: extractDir, withIntermediateDirectories: true)
+
+        var request = URLRequest(url: downloadURL)
+        request.timeoutInterval = 120
+        request.setValue("IPKillSwitch/\(AppInfo.version)", forHTTPHeaderField: "User-Agent")
+
+        let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            throw NSError(domain: "UpdateChecker", code: 2, userInfo: [
+                NSLocalizedDescriptionKey: "Failed to download update archive."
+            ])
+        }
+
+        let expectedLength = http.expectedContentLength
+        FileManager.default.createFile(atPath: zipPath.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: zipPath)
+        defer { try? handle.close() }
+
+        var downloaded: Int64 = 0
+        var buffer = Data()
+        buffer.reserveCapacity(65536)
+
+        for try await byte in bytes {
+            buffer.append(byte)
+            if buffer.count >= 65536 {
+                handle.write(buffer)
+                downloaded += Int64(buffer.count)
+                buffer.removeAll(keepingCapacity: true)
+                if expectedLength > 0 {
+                    onProgress(min(0.95, Double(downloaded) / Double(expectedLength)))
+                }
+            }
+        }
+        if !buffer.isEmpty {
+            handle.write(buffer)
+        }
+        onProgress(1.0)
+
+        let ditto = Process()
+        ditto.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+        ditto.arguments = ["-xk", zipPath.path, extractDir.path]
+        try ditto.run()
+        ditto.waitUntilExit()
+        guard ditto.terminationStatus == 0 else {
+            throw NSError(domain: "UpdateChecker", code: 3, userInfo: [
+                NSLocalizedDescriptionKey: "Failed to extract update archive."
+            ])
+        }
+
+        guard let enumerator = FileManager.default.enumerator(
+            at: extractDir,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            throw NSError(domain: "UpdateChecker", code: 4, userInfo: [
+                NSLocalizedDescriptionKey: "Could not inspect extracted archive."
+            ])
+        }
+
+        for case let url as URL in enumerator {
+            if url.pathExtension == "app",
+               FileManager.default.fileExists(atPath: url.appendingPathComponent("Contents/MacOS/IPKillSwitch").path) {
+                return url
+            }
+        }
+
+        throw NSError(domain: "UpdateChecker", code: 5, userInfo: [
+            NSLocalizedDescriptionKey: "IPKillSwitch.app was not found inside the downloaded archive."
+        ])
+    }
+
+    func launchSwapAndRelaunch(newAppURL: URL) throws {
+        let currentAppPath = Bundle.main.bundlePath
+        guard currentAppPath.hasSuffix(".app") else {
+            throw NSError(domain: "UpdateChecker", code: 6, userInfo: [
+                NSLocalizedDescriptionKey: "Auto-install requires running from IPKillSwitch.app."
+            ])
+        }
+
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let targetParent = (currentAppPath as NSString).deletingLastPathComponent
+        let isWritable = FileManager.default.isWritableFile(atPath: targetParent)
+
+        func esc(_ p: String) -> String { "'\(p.replacingOccurrences(of: "'", with: "'\\''"))'" }
+        let eTarget = esc(currentAppPath)
+        let eNew = esc(newAppURL.path)
+        let eBackup = esc("\(currentAppPath).backup")
+
+        let script: String
+        if isWritable {
+            script = """
+            while kill -0 \(pid) 2>/dev/null; do sleep 0.2; done
+            rm -rf \(eBackup)
+            mv \(eTarget) \(eBackup)
+            if cp -R \(eNew) \(eTarget); then
+                xattr -dr com.apple.quarantine \(eTarget) 2>/dev/null || true
+                rm -rf \(eBackup)
+                open -n \(eTarget)
+            else
+                mv \(eBackup) \(eTarget)
+                open -n \(eTarget)
+            fi
+            """
+        } else {
+            let adminCmd = "rm -rf \(eBackup) && mv \(eTarget) \(eBackup) && cp -R \(eNew) \(eTarget) && xattr -dr com.apple.quarantine \(eTarget) 2>/dev/null || true && rm -rf \(eBackup)"
+            let eAS = adminCmd.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+            script = """
+            while kill -0 \(pid) 2>/dev/null; do sleep 0.2; done
+            /usr/bin/osascript -e 'do shell script "\(eAS)" with administrator privileges'
+            open -n \(eTarget)
+            """
+        }
+
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        p.arguments = ["-c", script]
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        try p.run()
     }
 
     static func normalizeVersion(_ raw: String) -> String {

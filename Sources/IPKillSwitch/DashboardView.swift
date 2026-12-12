@@ -6,6 +6,7 @@ enum DashboardTab: String, CaseIterable, Identifiable {
     case threats
     case sites
     case traffic
+    case system
     case archive
     case settings
 
@@ -70,13 +71,15 @@ struct DashboardView: View {
                         .tag(DashboardTab.sites)
                     Label(l10n.t("ترافیک", "Traffic"), systemImage: "chart.xyaxis.line")
                         .tag(DashboardTab.traffic)
+                    Label(l10n.t("سیستم و روزانه", "System & Daily"), systemImage: "gauge.with.dots.needle.67percent")
+                        .tag(DashboardTab.system)
                     Label(l10n.t("آرشیو IP", "IP Archive"), systemImage: "clock.arrow.circlepath")
                         .tag(DashboardTab.archive)
                     Label(l10n.t("تنظیمات", "Settings"), systemImage: "slider.horizontal.3")
                         .tag(DashboardTab.settings)
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 680)
+                .frame(width: 760)
 
                 Spacer()
 
@@ -171,6 +174,8 @@ struct DashboardView: View {
                     SitePingView(coordinator: coordinator)
                 case .traffic:
                     TrafficView(coordinator: coordinator)
+                case .system:
+                    SystemTelemetryView(coordinator: coordinator, telemetry: coordinator.systemTelemetry)
                 case .archive:
                     ArchiveView(coordinator: coordinator)
                 case .settings:

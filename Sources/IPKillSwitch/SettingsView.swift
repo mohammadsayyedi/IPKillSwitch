@@ -763,13 +763,23 @@ struct SettingsView: View {
                                         .lineLimit(4)
                                 }
                                 HStack(spacing: 8) {
+                                    if info.downloadURL != nil {
+                                        Button {
+                                            coordinator.installLatestRelease()
+                                        } label: {
+                                            Label(l10n.t("نصب خودکار و ری‌لانچ", "Auto-Install & Relaunch"), systemImage: "arrow.down.app.fill")
+                                        }
+                                        .buttonStyle(.borderedProminent)
+                                        .tint(.green)
+                                        .controlSize(.small)
+                                    }
+
                                     Button {
                                         coordinator.downloadLatestRelease()
                                     } label: {
-                                        Label(l10n.t("دانلود نسخه جدید", "Download Update"), systemImage: "arrow.down.circle.fill")
+                                        Label(l10n.t("دانلود دستی", "Download"), systemImage: "arrow.down.circle")
                                     }
-                                    .buttonStyle(.borderedProminent)
-                                    .tint(.green)
+                                    .buttonStyle(.bordered)
                                     .controlSize(.small)
 
                                     Button {
@@ -784,6 +794,28 @@ struct SettingsView: View {
                             .padding(10)
                             .background(Color.green.opacity(0.10))
                             .cornerRadius(8)
+                        case .downloading(let progress):
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    Text(l10n.t("در حال دانلود نسخه جدید...", "Downloading update..."))
+                                        .font(.caption.weight(.semibold))
+                                    Spacer()
+                                    Text("\(Int(progress * 100))%")
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundColor(.secondary)
+                                }
+                                ProgressView(value: progress, total: 1.0)
+                            }
+                            .padding(8)
+                            .background(Color.blue.opacity(0.08))
+                            .cornerRadius(8)
+                        case .installing:
+                            HStack(spacing: 8) {
+                                ProgressView().controlSize(.small)
+                                Text(l10n.t("در حال نصب و راه‌اندازی مجدد برنامه...", "Installing update and relaunching..."))
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .padding(8)
                         case .error(let msg):
                             HStack(spacing: 6) {
                                 Image(systemName: "exclamationmark.triangle.fill")

@@ -40,6 +40,8 @@ swiftc -O \
   -framework UserNotifications \
   -framework LocalAuthentication \
   -framework Carbon \
+  -framework IOKit \
+  -framework Charts \
   "$SCRIPT_DIR"/Sources/IPKillSwitch/*.swift \
   -o "$APP_BUNDLE/Contents/MacOS/IPKillSwitch"
 
