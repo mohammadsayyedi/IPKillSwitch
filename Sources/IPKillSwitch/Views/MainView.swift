@@ -26,6 +26,14 @@ struct MainView: View {
                                 .background(Color.red)
                                 .foregroundColor(.white)
                                 .clipShape(Capsule())
+                        } else if tab == .systemMonitor && !appState.behaviorEvents.isEmpty {
+                            Text("\(appState.behaviorEvents.count)")
+                                .font(.caption2.bold())
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.orange)
+                                .foregroundColor(.white)
+                                .clipShape(Capsule())
                         } else if tab == .rules && !appState.blockedIPs.isEmpty {
                             Text("\(appState.blockedIPs.count)")
                                 .font(.caption2)
@@ -39,7 +47,7 @@ struct MainView: View {
                 Divider()
 
                 // Compact Status Footer
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 6) {
                         Circle()
                             .fill(appState.killSwitchActive ? Color.red : (appState.totalThreatCount > 0 ? Color.orange : Color.green))
@@ -47,14 +55,22 @@ struct MainView: View {
                         Text(appState.killSwitchActive ? "Kill Switch Active" : "Monitor Running")
                             .font(.caption.bold())
                     }
+                    HStack(spacing: 8) {
+                        Text("↓ \(TelemetryFormatter.speed(appState.latestMetrics.downloadBytesPerSec))")
+                            .foregroundColor(.blue)
+                        Text("↑ \(TelemetryFormatter.speed(appState.latestMetrics.uploadBytesPerSec))")
+                            .foregroundColor(.purple)
+                    }
+                    .font(.system(.caption2, design: .monospaced))
+                    HStack(spacing: 8) {
+                        Text(String(format: "CPU %.0f%%", appState.latestMetrics.cpuTotalPercent))
+                        Text(String(format: "RAM %.0f%%", appState.latestMetrics.ramUsedPercent))
+                    }
+                    .font(.system(.caption2, design: .monospaced))
+                    .foregroundColor(.secondary)
                     if let ip = appState.publicIPInfo?.ip {
                         Text("IP: \(ip)")
                             .font(.system(.caption2, design: .monospaced))
-                            .foregroundColor(.secondary)
-                    }
-                    if let last = appState.lastScanDate {
-                        Text("Last scan: \(last, style: .time)")
-                            .font(.caption2)
                             .foregroundColor(.secondary)
                     }
                 }
@@ -69,6 +85,10 @@ struct MainView: View {
                     KillSwitchView()
                 case .threatMonitor:
                     ThreatMonitorView()
+                case .bandwidth:
+                    BandwidthView()
+                case .systemMonitor:
+                    SystemMonitorView()
                 case .rules:
                     FirewallRulesView()
                 case .logs:

@@ -179,6 +179,8 @@ struct SecurityLogEntry: Identifiable, Codable {
 enum AppTab: String, CaseIterable, Identifiable {
     case killSwitch = "Kill Switch"
     case threatMonitor = "Threat Monitor"
+    case bandwidth = "Bandwidth & Daily"
+    case systemMonitor = "System & Infra"
     case rules = "Rules & Blocklist"
     case logs = "Security Logs"
 
@@ -188,6 +190,8 @@ enum AppTab: String, CaseIterable, Identifiable {
         switch self {
         case .killSwitch: return "shield.lefthalf.filled"
         case .threatMonitor: return "radar"
+        case .bandwidth: return "chart.bar.xaxis"
+        case .systemMonitor: return "cpu"
         case .rules: return "list.bullet.rectangle.portrait"
         case .logs: return "doc.text.magnifyingglass"
         }

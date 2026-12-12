@@ -38,6 +38,27 @@ struct MenuBarView: View {
                         .fontWeight(.bold)
                         .foregroundColor(appState.totalThreatCount > 0 ? .red : .green)
                 }
+                HStack {
+                    Text("Live Speed:")
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    Text("↓ \(TelemetryFormatter.speed(appState.latestMetrics.downloadBytesPerSec))  ↑ \(TelemetryFormatter.speed(appState.latestMetrics.uploadBytesPerSec))")
+                        .font(.system(.caption2, design: .monospaced))
+                }
+                HStack {
+                    Text("Today Traffic:")
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    Text("↓ \(TelemetryFormatter.bytes(appState.todayTelemetry.downloadBytes))  ↑ \(TelemetryFormatter.bytes(appState.todayTelemetry.uploadBytes))")
+                        .font(.system(.caption2, design: .monospaced))
+                }
+                HStack {
+                    Text("System:")
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    Text(String(format: "CPU %.0f%% • RAM %.0f%%", appState.latestMetrics.cpuTotalPercent, appState.latestMetrics.ramUsedPercent))
+                        .font(.system(.caption2, design: .monospaced))
+                }
             }
             .font(.caption)
 

@@ -62,10 +62,25 @@ final class AppState: ObservableObject {
     // Security Logs
     @Published var logs: [SecurityLogEntry] = []
 
+    // System Infrastructure & Daily Bandwidth Telemetry
+    @Published var latestMetrics: SystemMetricsSnapshot = .empty
+    @Published var metricsHistory: [SystemMetricsSnapshot] = []
+    @Published var topCPUProcesses: [ProcessResourceInfo] = []
+    @Published var topMemoryProcesses: [ProcessResourceInfo] = []
+    @Published var dailyTelemetry: [DailyTelemetryRecord] = []
+    @Published var todayTelemetry: DailyTelemetryRecord = DailyTelemetryRecord(dateKey: DailyTelemetryRecord.todayKey())
+    @Published var behaviorEvents: [SystemBehaviorEvent] = []
+    @Published var telemetryStoragePath: String = ""
+
     private let monitorService = NetworkMonitorService()
+    private let systemMonitorService = SystemMonitorService()
+    private let telemetryStore = TelemetryStore()
     private var monitorTimer: Timer?
     private var ipCheckTimer: Timer?
+    private var telemetryTimer: Timer?
+    private var telemetryTickCount: Int = 0
     private var previouslyAlertedIDs: Set<String> = []
+    private var terminationObserver: NSObjectProtocol?
 
     // Computed KPIs
     var suspiciousCount: Int {
@@ -108,9 +123,22 @@ final class AppState: ObservableObject {
 
     init() {
         loadPersistedState()
-        addLog(.info, category: "System", message: "IPKillSwitch & Threat Monitor started.")
+        telemetryStoragePath = telemetryStore.storageURL.path
+        syncTelemetryFromStore()
+        terminationObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.telemetryStore.saveToDisk()
+            }
+        }
+        addLog(.info, category: "System", message: "IPKillSwitch, Bandwidth & Infrastructure Monitor started.")
         startTimers()
         Task {
+            await sampleSystemTelemetry()
+            await refreshTopProcesses()
             await refreshNetworkStatus()
             await performConnectionScan()
         }
@@ -151,6 +179,75 @@ final class AppState: ObservableObject {
                 await self?.refreshNetworkStatus()
             }
         }
+        telemetryTimer?.invalidate()
+        telemetryTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                await self?.sampleSystemTelemetry()
+            }
+        }
+    }
+
+    func sampleSystemTelemetry() async {
+        let sample = await systemMonitorService.sampleMetrics()
+        latestMetrics = sample.snapshot
+        metricsHistory.append(sample.snapshot)
+        if metricsHistory.count > 90 {
+            metricsHistory.removeFirst(metricsHistory.count - 90)
+        }
+
+        telemetryTickCount += 1
+        if telemetryTickCount % 2 == 0 {
+            await refreshTopProcesses()
+        }
+
+        let newEvents = telemetryStore.recordSample(
+            sample,
+            topCPUProcess: topCPUProcesses.first,
+            topMemoryProcess: topMemoryProcesses.first
+        )
+        syncTelemetryFromStore()
+
+        for event in newEvents {
+            addLog(event.severity, category: "Infra", message: "[\(event.category.rawValue)] \(event.title) — \(event.detail)")
+        }
+    }
+
+    func refreshTopProcesses() async {
+        let (cpu, mem) = await systemMonitorService.fetchTopProcesses(limit: 8)
+        topCPUProcesses = cpu
+        topMemoryProcesses = mem
+    }
+
+    private func syncTelemetryFromStore() {
+        todayTelemetry = telemetryStore.todayRecord
+        dailyTelemetry = telemetryStore.sortedDailyRecords
+        behaviorEvents = telemetryStore.behaviorEvents
+    }
+
+    func exportDailyTelemetryCSV() -> String {
+        telemetryStore.exportDailyCSV()
+    }
+
+    func resetTodayTelemetry() {
+        telemetryStore.resetToday()
+        syncTelemetryFromStore()
+        addLog(.info, category: "Telemetry", message: "Reset today's bandwidth & infrastructure counters.")
+    }
+
+    func clearTelemetryHistory() {
+        telemetryStore.clearAllHistory()
+        syncTelemetryFromStore()
+        addLog(.warning, category: "Telemetry", message: "Cleared all daily bandwidth & infrastructure history.")
+    }
+
+    func clearBehaviorEvents() {
+        telemetryStore.clearBehaviorEvents()
+        syncTelemetryFromStore()
+    }
+
+    func revealTelemetryFileInFinder() {
+        telemetryStore.saveToDisk()
+        revealInFinder(path: telemetryStore.storageURL.path)
     }
 
     func restartMonitorTimer() {
