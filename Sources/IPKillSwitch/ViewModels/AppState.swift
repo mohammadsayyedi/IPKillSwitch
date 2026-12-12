@@ -117,13 +117,23 @@ final class AppState: ObservableObject {
     }
     @Published var activeProfileName: String? = nil
 
-    // System UX Options
+    // System UX Options & Version
+    let currentVersion: String = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.7.0"
+    @Published var latestGitHubVersion: String? = nil
+    @Published var isCheckingUpdate: Bool = false
     @Published var launchAtLogin: Bool = false
     @Published var panicHotkeyEnabled: Bool = true {
         didSet {
             UserDefaults.standard.set(panicHotkeyEnabled, forKey: "panicHotkeyEnabled")
             configurePanicHotkey()
         }
+    }
+
+    var isUpdateAvailable: Bool {
+        guard let latest = latestGitHubVersion else { return false }
+        let cleanLatest = latest.trimmingCharacters(in: CharacterSet(charactersIn: "vV "))
+        let cleanCurrent = currentVersion.trimmingCharacters(in: CharacterSet(charactersIn: "vV "))
+        return cleanLatest.compare(cleanCurrent, options: .numeric) == .orderedDescending
     }
 
     // Security Logs
@@ -223,6 +233,7 @@ final class AppState: ObservableObject {
             await self.scanPersistence()
             await self.refreshNetworkStatus()
             await self.performConnectionScan()
+            await self.checkForGitHubUpdates()
         }
     }
 
@@ -826,6 +837,50 @@ final class AppState: ObservableObject {
     func openAbuseIPDB(_ ip: String) {
         if let url = URL(string: "https://www.abuseipdb.com/check/\(ip)") {
             NSWorkspace.shared.open(url)
+        }
+    }
+
+    func openGitHubRepo() {
+        if let url = URL(string: "https://github.com/mohammadsayyedi/IPKillSwitch/releases") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    func checkForGitHubUpdates() async {
+        guard !isCheckingUpdate else { return }
+        isCheckingUpdate = true
+        defer { isCheckingUpdate = false }
+
+        // Try /releases/latest first
+        if let url = URL(string: "https://api.github.com/repos/mohammadsayyedi/IPKillSwitch/releases/latest") {
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 5.0
+            req.setValue("IPKillSwitch-macOS/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+            if let (data, resp) = try? await URLSession.shared.data(for: req),
+               let http = resp as? HTTPURLResponse, http.statusCode == 200,
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let tag = json["tag_name"] as? String {
+                latestGitHubVersion = tag
+                return
+            }
+        }
+
+        // Fallback to /tags
+        if let url = URL(string: "https://api.github.com/repos/mohammadsayyedi/IPKillSwitch/tags?per_page=10") {
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 5.0
+            req.setValue("IPKillSwitch-macOS/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+            if let (data, resp) = try? await URLSession.shared.data(for: req),
+               let http = resp as? HTTPURLResponse, http.statusCode == 200,
+               let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+                let tags = arr.compactMap { $0["name"] as? String }
+                if let newest = tags.max(by: {
+                    $0.trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
+                        .compare($1.trimmingCharacters(in: CharacterSet(charactersIn: "vV")), options: .numeric) == .orderedAscending
+                }) {
+                    latestGitHubVersion = newest
+                }
+            }
         }
     }
 

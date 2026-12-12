@@ -73,6 +73,29 @@ struct MainView: View {
                             .foregroundColor(.blue)
                     }
                     .font(.system(size: 10, design: .monospaced))
+
+                    Divider().padding(.vertical, 2)
+
+                    HStack {
+                        Text("v\(appState.currentVersion)")
+                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                            .foregroundColor(.secondary)
+                        Spacer()
+                        if let latest = appState.latestGitHubVersion {
+                            if appState.isUpdateAvailable {
+                                Button("Update \(latest)") {
+                                    appState.openGitHubRepo()
+                                }
+                                .buttonStyle(.link)
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundColor(.orange)
+                            } else {
+                                Text("Latest: \(latest)")
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundColor(.green)
+                            }
+                        }
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(12)

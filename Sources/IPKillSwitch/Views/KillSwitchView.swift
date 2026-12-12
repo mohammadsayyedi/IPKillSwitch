@@ -425,6 +425,36 @@ struct KillSwitchView: View {
                         Toggle("macOS Threat & Kill Switch Notifications", isOn: $appState.notificationsEnabled)
                         Toggle("Auto-Block Critical Threat IPs (Score ≥ 60)", isOn: $appState.autoBlockCriticalThreats)
                         Toggle("Show Live Speed in Menu Bar", isOn: $appState.showMenuBarSpeed)
+
+                        Divider()
+
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Version: v\(appState.currentVersion)")
+                                    .font(.caption.bold())
+                                if let latest = appState.latestGitHubVersion {
+                                    Text(appState.isUpdateAvailable ? "New version available on GitHub: \(latest)" : "Latest on GitHub: \(latest) (Up to date)")
+                                        .font(.caption2)
+                                        .foregroundColor(appState.isUpdateAvailable ? .orange : .green)
+                                } else {
+                                    Text("Latest on GitHub: Checking...")
+                                        .font(.caption2)
+                                        .foregroundColor(.secondary)
+                                }
+                            }
+                            Spacer()
+                            Button {
+                                Task { await appState.checkForGitHubUpdates() }
+                            } label: {
+                                if appState.isCheckingUpdate {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Text("Check")
+                                }
+                            }
+                            .controlSize(.mini)
+                            .disabled(appState.isCheckingUpdate)
+                        }
                     }
                     .font(.subheadline)
                     .frame(maxWidth: .infinity, alignment: .leading)
