@@ -1,36 +1,37 @@
-# IPKillSwitch for macOS
+# IPKillSwitch v2.0 for macOS
 
-A native macOS SwiftUI **Network Kill Switch** and **Outbound Threat / Trojan & Bot Monitor**.
+A native macOS SwiftUI **Zero-Leak Network Kill Switch**, **Outbound Threat / Trojan & Bot Monitor**, and **Persistence Auditor**.
 
-## Features
+## What's New in v2.0
 
-1. **Kill Switch & Network Guard (`Kill Switch` tab)**
-   - Live Public IP, Geolocation, and ISP monitoring.
-   - Automatic VPN interface detection (`utun*`, `ipsec*`, `ppp*`, `wg*`).
-   - One-click **Activate Kill Switch** / **Restore Network** powered by macOS Packet Filter (`pfctl`) using an isolated anchor (`com.ipkillswitch`).
-   - **Auto-Protect**: automatically triggers the Kill Switch when your VPN drops or your public IP changes unexpectedly.
-   - Optional **Allow LAN** and **Allowed VPN Server IP** exceptions + **Emergency Flush PF** button.
+1. **Zero-Leak Kill Switch & Instant Protection (`Kill Switch` tab)**
+   - **Instant VPN Drop Detection (`NWPathMonitor`)**: Detects `utun*`, `ipsec*`, `ppp*`, and `wg*` drops in milliseconds instead of waiting for polling intervals.
+   - **Passwordless Privileged Helper**: One-click installation of a strictly scoped `/usr/local/libexec/ipkillswitch-helper` so Auto-Protect, Global Panic Hotkey, and PF rules apply in `<50ms` without admin password prompts.
+   - **Strict Always-On VPN Lock**: Locks macOS Packet Filter (`pf`) to allow outbound traffic exclusively through active VPN tunnel interfaces.
+   - **DNS Leak Protection & Live DNS Leak Test**: Restricts port `53`/`853` to VPN interfaces and includes a built-in DNS resolver leak test.
+   - **IPv6 Leak Protection**: Blocks outbound IPv6 leaks on non-VPN interfaces.
+   - **Wi-Fi Network Profiles**: Auto-switches security posture (LAN access, Auto-Protect, Strict VPN, IPv6 block) when switching between Trusted (Home/Office) and Untrusted (Public) Wi-Fi SSIDs.
+   - **Live Bandwidth Sparkline & Menu Bar Speed**: Real-time upload/download throughput graph and compact live speed readout in the macOS Menu Bar.
+   - **Global Panic Hotkey (`⌘⇧K`)** & **Launch at Login (`SMAppService`)**.
 
-2. **Outbound Threat & Trojan/Bot Monitor (`Threat Monitor` tab)**
+2. **Enhanced Outbound Threat & Trojan/Bot Monitor (`Threat Monitor` tab)**
    - Live scanner of all active outbound TCP/UDP connections (`lsof` + `nettop` + `proc_pidpath` + `codesign`).
-   - Shows per-connection **Process Name**, **PID**, **Executable Path**, **Code Signature Status**, **Remote IP / Reverse DNS**, **Port**, and **Outbound / Inbound Data Volume**.
-   - **Heuristic Threat Scoring Engine (0–100)** that flags:
-     - Unsigned or invalidly signed binaries sending outbound data
-     - Processes executed from suspicious paths (`/tmp`, `/var/tmp`, hidden dot-folders, `Downloads`)
-     - Known malware/RAT/C2/botnet ports (`4444`, `1337`, `31337`, `6667`, `5555`, `9001`, etc.)
-     - Living-off-the-land CLI tools (`curl`, `nc`, `python`, `bash`, etc.) connecting externally
-     - High outbound upload volume / potential data exfiltration ratios
-     - Bot-like periodic beaconing patterns
-     - Custom Threat Intelligence Watchlist / Blocklisted IPs
-   - **One-click Response Actions**: Block Remote IP (via `pfctl`), Kill Process, Reveal Binary in Finder, or Mark as Trusted.
+   - **GeoIP & ASN Enrichment**: Displays country flag, location, organization/ISP, and ASN for every remote IP.
+   - **Binary SHA-256 Hashing & External Lookups**: Computes SHA-256 of executables with one-click **VirusTotal (IP & File Hash)** and **AbuseIPDB** lookups.
+   - **Actionable macOS Notifications & Auto-Block**: Native `UserNotifications` with quick `Block IP` / `Kill Process` actions + optional automatic blocking of Critical threats.
+   - **Persistence Correlation**: Flags active connections whose binaries are registered in `LaunchAgents` or `LaunchDaemons`.
 
-3. **Rules & Blocklist (`Rules & Blocklist` tab)**
-   - Manage blocked IPs, trusted processes (allowlist), and custom threat intelligence IPs.
-   - Live preview of the generated macOS `pf` ruleset.
+3. **Persistence Auditor (`Persistence` tab)**
+   - Scans `~/Library/LaunchAgents`, `/Library/LaunchAgents`, `/Library/LaunchDaemons`, and user `crontab`.
+   - Highlights suspicious persistence entries (temp/hidden paths, Downloads executables, script downloaders, orphaned plists, `com.apple.*` impersonators) with one-click `Reveal Plist` and `launchctl unload -w`.
 
-4. **Security Logs (`Security Logs` tab) & Menu Bar Extra**
-   - Real-time log of threats, IP changes, Kill Switch triggers, and blocked IPs with `.txt` export.
-   - Native macOS Menu Bar dropdown for instant status and Kill Switch control.
+4. **Rules, Domains & Threat Intelligence Feeds (`Rules & Feeds` tab)**
+   - **PF Tables (`table <ipkillswitch_blocklist>`)** supporting **IPv4, IPv6, CIDR ranges**, and **Blocked Domains** (auto-resolved to IPs).
+   - **Auto-Updating Threat Intelligence Feeds**: Built-in support for **Feodo Tracker (abuse.ch)**, **Spamhaus DROP**, **Emerging Threats Compromised IPs**, and **CINS Army** with offline caching and optional automatic PF enforcement.
+   - **JSON Rules Backup Import / Export** (IPs, CIDRs, Domains, Allowlist, Network Profiles).
+
+5. **Security Logs (`Security Logs` tab)**
+   - Real-time searchable, filterable security log with **TXT, CSV, and JSON** export.
 
 ## Build & Run
 

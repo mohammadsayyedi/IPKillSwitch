@@ -3,16 +3,17 @@ import Darwin
 
 actor NetworkMonitorService {
     private let signatureInspector = SignatureInspector()
+    private let geoIPService = GeoIPService()
     private var dnsCache: [String: String] = [:]
     private var dnsInFlight: Set<String> = []
     private var beaconTracker: [String: Int] = [:] // "\(pid)-\(remoteIP)" -> seen count
 
-    /// Scans active outbound TCP/UDP connections on macOS with process, bytes, signature, and threat analysis.
-    /// Designed to complete in < 1 second by parallelizing signature checks and resolving DNS asynchronously.
+    /// Scans active outbound TCP/UDP connections on macOS with process, bytes, signature, GeoIP, SHA-256, persistence, and threat analysis.
     func scanConnections(
         trustedProcesses: Set<String>,
         threatFeedIPs: Set<String>,
-        blockedIPs: Set<String>
+        blockedIPs: Set<String>,
+        persistenceItems: [PersistenceItem]
     ) async -> [NetworkConnection] {
         async let lsofTask = ShellRunner.run("/usr/sbin/lsof", arguments: ["-i", "-n", "-P", "-F", "pcLnPT"], timeout: 5.0)
         async let nettopTask = fetchProcessTraffic()
@@ -32,6 +33,12 @@ actor NetworkMonitorService {
             }
         }
 
+        // Map persistence items by executable path for O(1) lookup
+        var persistenceByPath: [String: PersistenceItem] = [:]
+        for item in persistenceItems where !item.executablePath.isEmpty {
+            persistenceByPath[item.executablePath] = item
+        }
+
         // Resolve executable paths quickly via proc_pidpath
         var pathByPID: [Int32: String] = [:]
         var uniquePaths = Set<String>()
@@ -45,18 +52,21 @@ actor NetworkMonitorService {
             }
         }
 
-        // Inspect code signatures concurrently for all unique paths
+        // Inspect code signatures and SHA-256 concurrently for all unique paths
         let inspector = self.signatureInspector
         var sigByPath: [String: CodeSignatureStatus] = [:]
-        await withTaskGroup(of: (String, CodeSignatureStatus).self) { group in
+        var shaByPath: [String: String] = [:]
+        await withTaskGroup(of: (String, CodeSignatureStatus, String?).self) { group in
             for path in uniquePaths {
                 group.addTask {
                     let status = await inspector.signatureStatus(for: path)
-                    return (path, status)
+                    let hash = await inspector.sha256Hash(for: path)
+                    return (path, status, hash)
                 }
             }
-            for await (path, status) in group {
+            for await (path, status, hash) in group {
                 sigByPath[path] = status
+                if let hash { shaByPath[path] = hash }
             }
         }
 
@@ -67,14 +77,16 @@ actor NetworkMonitorService {
             let connID = "\(entry.pid)-\(entry.proto)-\(entry.remoteIP):\(entry.remotePort)"
             let execPath = pathByPID[entry.pid] ?? entry.command
             let sigStatus = sigByPath[execPath] ?? .unknown
+            let sha256 = shaByPath[execPath]
+            let persistence = persistenceByPath[execPath]
 
             let beaconKey = "\(entry.pid)-\(entry.remoteIP)"
             let count = (beaconTracker[beaconKey] ?? 0) + 1
             beaconTracker[beaconKey] = count
 
             let traffic = trafficByPID[entry.pid] ?? (bytesIn: 0, bytesOut: 0)
-            // Non-blocking cached DNS lookup; kicks off background resolution if uncached
             let hostname = getCachedHostnameOrResolveAsync(ip: entry.remoteIP)
+            let geoIP = await geoIPService.getCachedOrFetchAsync(ip: entry.remoteIP)
 
             let assessment = ThreatAnalyzer.analyze(
                 processName: entry.command,
@@ -97,16 +109,19 @@ actor NetworkMonitorService {
                 pid: entry.pid,
                 processName: entry.command,
                 executablePath: execPath,
+                binarySHA256: sha256,
                 user: entry.user,
                 protocolType: entry.proto,
                 localEndpoint: entry.localEndpoint,
                 remoteIP: entry.remoteIP,
                 remotePort: entry.remotePort,
                 remoteHostname: hostname,
+                geoIP: geoIP,
                 state: entry.state,
                 bytesOut: traffic.bytesOut,
                 bytesIn: traffic.bytesIn,
                 signatureStatus: sigStatus,
+                persistenceItem: persistence,
                 threatScore: assessment.score,
                 threatLevel: assessment.level,
                 threatReasons: assessment.reasons,
@@ -116,7 +131,6 @@ actor NetworkMonitorService {
             results.append(connection)
         }
 
-        // Sort highest threat first, then highest outbound bytes
         return results.sorted {
             if $0.threatScore != $1.threatScore {
                 return $0.threatScore > $1.threatScore
@@ -243,7 +257,6 @@ actor NetworkMonitorService {
         return map
     }
 
-    /// Returns cached reverse DNS immediately and triggers a background lookup if not yet cached.
     private func getCachedHostnameOrResolveAsync(ip: String) -> String? {
         if let cached = dnsCache[ip] {
             return cached.isEmpty ? nil : cached
@@ -324,7 +337,6 @@ actor NetworkMonitorService {
 
     /// Fetches current public IP and ISP/location info with fast multi-provider fallback.
     nonisolated static func fetchPublicIP() async -> PublicIPInfo? {
-        // Provider 1: ipinfo.io (gives IP + city/country/org)
         if let url = URL(string: "https://ipinfo.io/json") {
             var request = URLRequest(url: url)
             request.timeoutInterval = 3.5
@@ -343,7 +355,6 @@ actor NetworkMonitorService {
             }
         }
 
-        // Provider 2: api.ipify.org
         if let url = URL(string: "https://api.ipify.org?format=json") {
             var req = URLRequest(url: url)
             req.timeoutInterval = 3.0
@@ -355,7 +366,6 @@ actor NetworkMonitorService {
             }
         }
 
-        // Provider 3: icanhazip.com
         if let url = URL(string: "https://icanhazip.com") {
             var req = URLRequest(url: url)
             req.timeoutInterval = 3.0
@@ -368,5 +378,72 @@ actor NetworkMonitorService {
         }
 
         return nil
+    }
+
+    /// Runs a DNS Leak Test by reading macOS active resolvers and querying an EDNS resolver echo endpoint.
+    nonisolated static func runDNSLeakTest(publicIPInfo: PublicIPInfo?, hasActiveVPN: Bool) async -> DNSLeakTestResult {
+        // 1. Read configured DNS servers from scutil --dns
+        let scutil = await ShellRunner.run("/usr/sbin/scutil", arguments: ["--dns"], timeout: 3.0)
+        var servers: [String] = []
+        var seen = Set<String>()
+        for line in scutil.stdout.split(separator: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("nameserver[") {
+                if let colonIdx = trimmed.firstIndex(of: ":") {
+                    let ip = String(trimmed[trimmed.index(after: colonIdx)...]).trimmingCharacters(in: .whitespaces)
+                    if FirewallManager.isValidIP(ip), seen.insert(ip).inserted {
+                        servers.append(ip)
+                    }
+                }
+            }
+        }
+
+        // 2. Query random subdomain on edns.ip-api.com to identify actual recursive DNS resolver
+        let rand = UUID().uuidString.prefix(12).lowercased()
+        var resolverIP: String? = nil
+        var resolverGeo: String? = nil
+
+        if let url = URL(string: "http://\(rand).edns.ip-api.com/json") {
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 5.0
+            req.cachePolicy = .reloadIgnoringLocalCacheData
+            if let (data, resp) = try? await URLSession.shared.data(for: req),
+               let http = resp as? HTTPURLResponse, http.statusCode == 200,
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let dns = json["dns"] as? [String: Any] {
+                resolverIP = dns["ip"] as? String
+                resolverGeo = dns["geo"] as? String
+            }
+        }
+
+        let hasLocalISPServer = servers.contains { ThreatAnalyzer.isPrivateOrLocalIP($0) }
+        var isLeak = false
+        let summary: String
+
+        if let resIP = resolverIP, let resGeo = resolverGeo {
+            if hasActiveVPN, let pubCountry = publicIPInfo?.country, !pubCountry.isEmpty {
+                let matchesRegion = resGeo.localizedCaseInsensitiveContains(pubCountry)
+                isLeak = !matchesRegion && hasLocalISPServer
+                summary = isLeak
+                    ? "Potential DNS Leak! Resolver (\(resIP) — \(resGeo)) differs from VPN exit (\(pubCountry)). Enable DNS Leak Protection."
+                    : "DNS looks protected via \(resIP) (\(resGeo))."
+            } else {
+                summary = "Active DNS Resolver: \(resIP) (\(resGeo))."
+            }
+        } else {
+            summary = servers.isEmpty
+                ? "Could not reach DNS leak test server (network may be blocked by Kill Switch)."
+                : "System DNS servers: \(servers.joined(separator: ", ")). External resolver probe unavailable."
+        }
+
+        return DNSLeakTestResult(
+            timestamp: Date(),
+            systemDNSServers: servers,
+            resolverIP: resolverIP,
+            resolverOrg: resolverGeo,
+            resolverCountry: nil,
+            isLeakSuspected: isLeak,
+            summary: summary
+        )
     }
 }

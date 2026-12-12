@@ -15,13 +15,19 @@ struct IPKillSwitchApp: App {
                 .environmentObject(appState)
         }
         .windowStyle(.titleBar)
-        .defaultSize(width: 1080, height: 680)
+        .defaultSize(width: 1120, height: 720)
 
         MenuBarExtra {
             MenuBarView()
                 .environmentObject(appState)
         } label: {
-            Image(systemName: menuBarIconName)
+            HStack(spacing: 4) {
+                Image(systemName: menuBarIconName)
+                if appState.showMenuBarSpeed && !appState.killSwitchActive {
+                    Text(menuBarSpeedLabel)
+                        .font(.system(size: 10, design: .monospaced))
+                }
+            }
         }
         .menuBarExtraStyle(.window)
     }
@@ -34,5 +40,17 @@ struct IPKillSwitchApp: App {
         } else {
             return "shield.lefthalf.filled"
         }
+    }
+
+    private var menuBarSpeedLabel: String {
+        let up = compactRate(appState.currentUploadRate)
+        let down = compactRate(appState.currentDownloadRate)
+        return "↑\(up) ↓\(down)"
+    }
+
+    private func compactRate(_ bps: Double) -> String {
+        if bps < 1024 { return "0K" }
+        if bps < 1024 * 1024 { return String(format: "%.0fK", bps / 1024) }
+        return String(format: "%.1fM", bps / (1024 * 1024))
     }
 }

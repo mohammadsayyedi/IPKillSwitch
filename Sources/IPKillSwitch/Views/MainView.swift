@@ -18,16 +18,24 @@ struct MainView: View {
                                 .background(appState.criticalCount > 0 ? Color.red : Color.orange)
                                 .foregroundColor(.white)
                                 .clipShape(Capsule())
-                        } else if tab == .killSwitch && appState.killSwitchActive {
-                            Text("ON")
+                        } else if tab == .killSwitch && (appState.killSwitchActive || appState.strictVPNOnly) {
+                            Text(appState.killSwitchActive ? "ON" : "LOCK")
                                 .font(.caption2.bold())
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
-                                .background(Color.red)
+                                .background(appState.killSwitchActive ? Color.red : Color.blue)
                                 .foregroundColor(.white)
                                 .clipShape(Capsule())
-                        } else if tab == .rules && !appState.blockedIPs.isEmpty {
-                            Text("\(appState.blockedIPs.count)")
+                        } else if tab == .persistence && appState.suspiciousPersistenceCount > 0 {
+                            Text("\(appState.suspiciousPersistenceCount)")
+                                .font(.caption2.bold())
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.orange)
+                                .foregroundColor(.white)
+                                .clipShape(Capsule())
+                        } else if tab == .rules && (!appState.blockedIPs.isEmpty || !appState.blockedDomains.isEmpty) {
+                            Text("\(appState.blockedIPs.count + appState.blockedDomains.count)")
                                 .font(.caption2)
                                 .foregroundColor(.secondary)
                         }
@@ -39,7 +47,7 @@ struct MainView: View {
                 Divider()
 
                 // Compact Status Footer
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 6) {
                         Circle()
                             .fill(appState.killSwitchActive ? Color.red : (appState.totalThreatCount > 0 ? Color.orange : Color.green))
@@ -52,16 +60,24 @@ struct MainView: View {
                             .font(.system(.caption2, design: .monospaced))
                             .foregroundColor(.secondary)
                     }
-                    if let last = appState.lastScanDate {
-                        Text("Last scan: \(last, style: .time)")
+                    if let ssid = appState.currentSSID {
+                        Text("Wi-Fi: \(ssid)")
                             .font(.caption2)
                             .foregroundColor(.secondary)
+                            .lineLimit(1)
                     }
+                    HStack(spacing: 8) {
+                        Text("↑ \(ByteRateFormatter.format(appState.currentUploadRate))")
+                            .foregroundColor(.orange)
+                        Text("↓ \(ByteRateFormatter.format(appState.currentDownloadRate))")
+                            .foregroundColor(.blue)
+                    }
+                    .font(.system(size: 10, design: .monospaced))
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(12)
             }
-            .navigationSplitViewColumnWidth(min: 190, ideal: 215, max: 250)
+            .navigationSplitViewColumnWidth(min: 195, ideal: 220, max: 255)
         } detail: {
             Group {
                 switch appState.selectedTab {
@@ -69,6 +85,8 @@ struct MainView: View {
                     KillSwitchView()
                 case .threatMonitor:
                     ThreatMonitorView()
+                case .persistence:
+                    PersistenceView()
                 case .rules:
                     FirewallRulesView()
                 case .logs:
@@ -78,6 +96,6 @@ struct MainView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .navigationTitle(appState.selectedTab.rawValue)
         }
-        .frame(minWidth: 960, minHeight: 620)
+        .frame(minWidth: 980, minHeight: 650)
     }
 }

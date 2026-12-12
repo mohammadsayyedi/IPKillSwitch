@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 
 private final class LogsViewModel: ObservableObject {
     @Published var severityFilter: LogSeverity? = nil
@@ -40,8 +41,10 @@ struct LogsView: View {
 
                 Spacer()
 
-                Button {
-                    exportLogsToFile()
+                Menu {
+                    Button("Export as TXT...") { exportLogs(format: .txt) }
+                    Button("Export as CSV...") { exportLogs(format: .csv) }
+                    Button("Export as JSON...") { exportLogs(format: .json) }
                 } label: {
                     Label("Export", systemImage: "square.and.arrow.up")
                 }
@@ -100,13 +103,35 @@ struct LogsView: View {
         }
     }
 
-    private func exportLogsToFile() {
+    private enum LogExportFormat {
+        case txt, csv, json
+    }
+
+    private func exportLogs(format: LogExportFormat) {
         let panel = NSSavePanel()
-        panel.allowedContentTypes = [.plainText]
-        panel.nameFieldStringValue = "IPKillSwitch-SecurityLogs.txt"
+        switch format {
+        case .txt:
+            panel.allowedContentTypes = [.plainText]
+            panel.nameFieldStringValue = "IPKillSwitch-SecurityLogs.txt"
+        case .csv:
+            panel.allowedContentTypes = [.commaSeparatedText]
+            panel.nameFieldStringValue = "IPKillSwitch-SecurityLogs.csv"
+        case .json:
+            panel.allowedContentTypes = [.json]
+            panel.nameFieldStringValue = "IPKillSwitch-SecurityLogs.json"
+        }
+
         if panel.runModal() == .OK, let url = panel.url {
-            let content = appState.exportLogsAsText()
-            try? content.write(to: url, atomically: true, encoding: .utf8)
+            switch format {
+            case .txt:
+                try? appState.exportLogsAsText().write(to: url, atomically: true, encoding: .utf8)
+            case .csv:
+                try? appState.exportLogsAsCSV().write(to: url, atomically: true, encoding: .utf8)
+            case .json:
+                if let data = appState.exportLogsAsJSON() {
+                    try? data.write(to: url, options: .atomic)
+                }
+            }
         }
     }
 }

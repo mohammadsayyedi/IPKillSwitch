@@ -1,8 +1,10 @@
 import Foundation
 import Darwin
+import CryptoKit
 
 actor SignatureInspector {
     private var signatureCache: [String: CodeSignatureStatus] = [:]
+    private var sha256Cache: [String: String] = [:]
     private var pathCache: [Int32: String] = [:]
 
     nonisolated static func executablePath(for pid: Int32) -> String {
@@ -26,6 +28,37 @@ actor SignatureInspector {
         return fallbackName
     }
 
+    /// Computes and caches SHA-256 hash of a binary on disk (skips files > 150MB to stay fast).
+    func sha256Hash(for executablePath: String) -> String? {
+        guard executablePath.hasPrefix("/") else { return nil }
+        if let cached = sha256Cache[executablePath] {
+            return cached.isEmpty ? nil : cached
+        }
+
+        let fm = FileManager.default
+        guard let attrs = try? fm.attributesOfItem(atPath: executablePath),
+              let fileSize = attrs[.size] as? UInt64,
+              fileSize > 0, fileSize < 150 * 1024 * 1024,
+              let handle = FileHandle(forReadingAtPath: executablePath) else {
+            sha256Cache[executablePath] = ""
+            return nil
+        }
+        defer { try? handle.close() }
+
+        var hasher = SHA256()
+        while autoreleasepool(invoking: {
+            let chunk = handle.readData(ofLength: 256 * 1024)
+            if chunk.isEmpty { return false }
+            hasher.update(data: chunk)
+            return true
+        }) {}
+
+        let digest = hasher.finalize()
+        let hex = digest.map { String(format: "%02x", $0) }.joined()
+        sha256Cache[executablePath] = hex
+        return hex
+    }
+
     func signatureStatus(for executablePath: String) async -> CodeSignatureStatus {
         guard !executablePath.isEmpty, executablePath.hasPrefix("/") else {
             return .unknown
@@ -35,9 +68,7 @@ actor SignatureInspector {
             return cached
         }
 
-        // System binaries under /System/Library or /usr/libexec signed by Apple
         let result = await ShellRunner.run("/usr/bin/codesign", arguments: ["-dv", "--verbose=2", executablePath], timeout: 4.0)
-        // codesign prints signature details to stderr
         let output = result.stderr + "\n" + result.stdout
 
         let status: CodeSignatureStatus
@@ -70,6 +101,7 @@ actor SignatureInspector {
 
     func clearCache() {
         signatureCache.removeAll()
+        sha256Cache.removeAll()
         pathCache.removeAll()
     }
 }

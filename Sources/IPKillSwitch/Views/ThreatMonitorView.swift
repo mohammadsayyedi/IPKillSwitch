@@ -177,6 +177,18 @@ struct ThreatMonitorView: View {
                                     Button("Trust Process (\(conn.processName))") {
                                         Task { await appState.trustProcess(conn.processName) }
                                     }
+                                    Divider()
+                                    Button("Lookup IP on VirusTotal") {
+                                        appState.openVirusTotalIP(conn.remoteIP)
+                                    }
+                                    Button("Lookup IP on AbuseIPDB") {
+                                        appState.openAbuseIPDB(conn.remoteIP)
+                                    }
+                                    if let sha = conn.binarySHA256 {
+                                        Button("Lookup Binary SHA-256 on VirusTotal") {
+                                            appState.openVirusTotalHash(sha)
+                                        }
+                                    }
                                 }
                         }
                         .listStyle(.inset(alternatesRowBackgrounds: true))
@@ -203,9 +215,21 @@ struct ThreatMonitorView: View {
                         },
                         onRevealInFinder: {
                             appState.revealInFinder(path: conn.executablePath)
+                        },
+                        onVirusTotalIP: {
+                            appState.openVirusTotalIP(conn.remoteIP)
+                        },
+                        onVirusTotalHash: { sha in
+                            appState.openVirusTotalHash(sha)
+                        },
+                        onAbuseIPDB: {
+                            appState.openAbuseIPDB(conn.remoteIP)
+                        },
+                        onRevealPersistence: { plist in
+                            appState.revealInFinder(path: plist)
                         }
                     )
-                    .frame(minWidth: 300, idealWidth: 340, maxWidth: 420)
+                    .frame(minWidth: 320, idealWidth: 360, maxWidth: 440)
                 } else {
                     VStack(spacing: 10) {
                         Image(systemName: "magnifyingglass.circle")
@@ -316,6 +340,15 @@ private struct ConnectionRowView: View {
                             .foregroundColor(.red)
                             .clipShape(Capsule())
                     }
+                    if connection.persistenceItem != nil {
+                        Text("PERSISTENT")
+                            .font(.system(size: 9, weight: .bold))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Color.purple.opacity(0.2))
+                            .foregroundColor(.purple)
+                            .clipShape(Capsule())
+                    }
                 }
 
                 HStack(spacing: 6) {
@@ -332,14 +365,22 @@ private struct ConnectionRowView: View {
 
             Spacer()
 
-            // Remote Destination
+            // Remote Destination + GeoIP
             VStack(alignment: .trailing, spacing: 3) {
                 Text(connection.remoteDisplay)
                     .font(.system(.caption, design: .monospaced))
                     .lineLimit(1)
-                Text("\(connection.protocolType) • \(connection.state)")
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
+                HStack(spacing: 6) {
+                    if let geo = connection.geoIP {
+                        Text(geo.shortSummary)
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                    }
+                    Text("\(connection.protocolType) • \(connection.state)")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
             }
 
             // Data Volume
@@ -365,6 +406,10 @@ private struct ConnectionInspectorView: View {
     let onKillProcess: () -> Void
     let onTrustProcess: () -> Void
     let onRevealInFinder: () -> Void
+    let onVirusTotalIP: () -> Void
+    let onVirusTotalHash: (String) -> Void
+    let onAbuseIPDB: () -> Void
+    let onRevealPersistence: (String) -> Void
 
     var body: some View {
         ScrollView {
@@ -423,6 +468,42 @@ private struct ConnectionInspectorView: View {
                         }
                         .buttonStyle(.bordered)
                     }
+
+                    // Threat Intel External Lookups
+                    HStack(spacing: 6) {
+                        Button("VT IP", action: onVirusTotalIP)
+                            .controlSize(.small)
+                            .frame(maxWidth: .infinity)
+                        Button("AbuseIPDB", action: onAbuseIPDB)
+                            .controlSize(.small)
+                            .frame(maxWidth: .infinity)
+                        if let sha = connection.binarySHA256 {
+                            Button("VT Hash") { onVirusTotalHash(sha) }
+                                .controlSize(.small)
+                                .frame(maxWidth: .infinity)
+                        }
+                    }
+                }
+
+                if let persist = connection.persistenceItem {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Label("Persistence Detected (\(persist.scope.rawValue))", systemImage: "bolt.badge.clock")
+                                .font(.caption.bold())
+                                .foregroundColor(.purple)
+                            Spacer()
+                            Button("Reveal Plist") {
+                                onRevealPersistence(persist.plistPath)
+                            }
+                            .controlSize(.mini)
+                        }
+                        Text(persist.plistPath)
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundColor(.secondary)
+                            .textSelection(.enabled)
+                    }
+                    .padding(8)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.purple.opacity(0.10)))
                 }
 
                 Divider()
@@ -473,6 +554,15 @@ private struct ConnectionInspectorView: View {
                     DetailRow(label: "PID / User", value: "\(connection.pid) (\(connection.user))")
                     DetailRow(label: "Signature", value: connection.signatureStatus.displayName)
                     DetailRow(label: "Remote IP", value: "\(connection.remoteIP):\(connection.remotePort)")
+                    if let geo = connection.geoIP {
+                        DetailRow(label: "GeoIP Location", value: "\(geo.flagEmoji) \(geo.locationLine)")
+                        if !geo.org.isEmpty || !geo.isp.isEmpty {
+                            DetailRow(label: "Org / ISP", value: !geo.org.isEmpty ? geo.org : geo.isp)
+                        }
+                        if !geo.asn.isEmpty {
+                            DetailRow(label: "ASN", value: geo.asn)
+                        }
+                    }
                     if let host = connection.remoteHostname {
                         DetailRow(label: "Hostname", value: host)
                     }
@@ -481,6 +571,18 @@ private struct ConnectionInspectorView: View {
                     DetailRow(label: "Data Sent (↑)", value: connection.formattedBytesOut)
                     DetailRow(label: "Data Received (↓)", value: connection.formattedBytesIn)
                     DetailRow(label: "Observed Intervals", value: "\(connection.beaconCount)x")
+
+                    if let sha = connection.binarySHA256 {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Binary SHA-256")
+                                .font(.caption2.bold())
+                                .foregroundColor(.secondary)
+                            Text(sha)
+                                .font(.system(.caption2, design: .monospaced))
+                                .textSelection(.enabled)
+                        }
+                        .padding(.top, 4)
+                    }
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Executable Path")
