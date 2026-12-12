@@ -73,6 +73,29 @@ struct MainView: View {
                             .font(.system(.caption2, design: .monospaced))
                             .foregroundColor(.secondary)
                     }
+
+                    Divider()
+                        .padding(.vertical, 2)
+
+                    HStack {
+                        Text("v\(appState.currentAppVersion)")
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundColor(.secondary)
+                        Spacer()
+                        Button {
+                            appState.openUpdateChecker()
+                        } label: {
+                            if let release = appState.availableUpdateRelease {
+                                Label("Update v\(release.version)", systemImage: "arrow.down.circle.fill")
+                                    .font(.caption2.bold())
+                                    .foregroundColor(.green)
+                            } else {
+                                Label("Check Updates", systemImage: "arrow.triangle.2.circlepath")
+                                    .font(.caption2)
+                            }
+                        }
+                        .buttonStyle(.link)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(12)
@@ -99,5 +122,9 @@ struct MainView: View {
             .navigationTitle(appState.selectedTab.rawValue)
         }
         .frame(minWidth: 960, minHeight: 620)
+        .sheet(isPresented: $appState.showUpdateSheet) {
+            UpdateSheetView()
+                .environmentObject(appState)
+        }
     }
 }

@@ -16,6 +16,13 @@ struct IPKillSwitchApp: App {
         }
         .windowStyle(.titleBar)
         .defaultSize(width: 1080, height: 680)
+        .commands {
+            CommandGroup(after: .appInfo) {
+                Button("Check for Updates...") {
+                    appState.openUpdateChecker()
+                }
+            }
+        }
 
         MenuBarExtra {
             MenuBarView()

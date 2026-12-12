@@ -3,6 +3,7 @@ set -euo pipefail
 
 APP_NAME="IPKillSwitch"
 BUNDLE_ID="com.ipkillswitch.app"
+APP_VERSION="${APP_VERSION:-1.1.0}"
 BUILD_DIR=".build/release"
 APP_BUNDLE="${APP_NAME}.app"
 
@@ -37,7 +38,7 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" <<EOF
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>${APP_VERSION}</string>
     <key>CFBundleVersion</key>
     <string>1</string>
     <key>LSMinimumSystemVersion</key>

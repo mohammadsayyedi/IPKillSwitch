@@ -82,6 +82,20 @@ struct MenuBarView: View {
             .buttonStyle(.bordered)
             .frame(maxWidth: .infinity)
 
+            Button {
+                appState.openUpdateChecker()
+            } label: {
+                if let release = appState.availableUpdateRelease {
+                    Label("Update Available (v\(release.version))", systemImage: "arrow.down.circle.fill")
+                        .frame(maxWidth: .infinity)
+                } else {
+                    Label("Check for Updates...", systemImage: "arrow.triangle.2.circlepath")
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            .buttonStyle(.bordered)
+            .tint(appState.availableUpdateRelease != nil ? .green : nil)
+
             Divider()
 
             Button("Quit IPKillSwitch") {

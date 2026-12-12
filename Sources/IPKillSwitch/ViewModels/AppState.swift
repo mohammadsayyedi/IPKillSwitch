@@ -72,9 +72,15 @@ final class AppState: ObservableObject {
     @Published var behaviorEvents: [SystemBehaviorEvent] = []
     @Published var telemetryStoragePath: String = ""
 
+    // In-App GitHub Releases Updater
+    @Published var updateState: UpdateState = .idle
+    @Published var showUpdateSheet: Bool = false
+    let currentAppVersion: String = AppUpdaterService.currentVersion
+
     private let monitorService = NetworkMonitorService()
     private let systemMonitorService = SystemMonitorService()
     private let telemetryStore = TelemetryStore()
+    private let updaterService = AppUpdaterService()
     private var monitorTimer: Timer?
     private var ipCheckTimer: Timer?
     private var telemetryTimer: Timer?
@@ -141,6 +147,8 @@ final class AppState: ObservableObject {
             await refreshTopProcesses()
             await refreshNetworkStatus()
             await performConnectionScan()
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            await checkForUpdates(silent: true)
         }
     }
 
@@ -248,6 +256,82 @@ final class AppState: ObservableObject {
     func revealTelemetryFileInFinder() {
         telemetryStore.saveToDisk()
         revealInFinder(path: telemetryStore.storageURL.path)
+    }
+
+    // MARK: - In-App GitHub Releases Updater
+
+    var availableUpdateRelease: GitHubReleaseInfo? {
+        if case .available(let release) = updateState {
+            return release
+        }
+        return nil
+    }
+
+    func openUpdateChecker() {
+        showUpdateSheet = true
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        if case .idle = updateState {
+            Task { await checkForUpdates(silent: false) }
+        } else if case .upToDate = updateState {
+            Task { await checkForUpdates(silent: false) }
+        } else if case .failed = updateState {
+            Task { await checkForUpdates(silent: false) }
+        }
+    }
+
+    func checkForUpdates(silent: Bool = false) async {
+        switch updateState {
+        case .checking, .downloading, .installing:
+            return
+        default:
+            break
+        }
+
+        if !silent {
+            updateState = .checking
+        }
+
+        do {
+            let release = try await updaterService.fetchLatestRelease()
+            if AppUpdaterService.isNewerVersion(release.version, than: currentAppVersion) {
+                updateState = .available(release)
+                addLog(.info, category: "Updater", message: "New release available: v\(release.version) (current: v\(currentAppVersion)).")
+            } else {
+                if !silent {
+                    updateState = .upToDate(currentVersion: currentAppVersion)
+                }
+            }
+        } catch {
+            if !silent {
+                updateState = .failed(error.localizedDescription)
+                addLog(.warning, category: "Updater", message: "Update check failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    func installAvailableUpdate() async {
+        guard case .available(let release) = updateState else { return }
+
+        updateState = .downloading(progress: 0.0)
+        addLog(.info, category: "Updater", message: "Downloading IPKillSwitch v\(release.version)...")
+
+        do {
+            let extractedAppURL = try await updaterService.downloadAndExtract(release: release) { [weak self] progress in
+                Task { @MainActor in
+                    self?.updateState = .downloading(progress: progress)
+                }
+            }
+
+            updateState = .installing
+            telemetryStore.saveToDisk()
+            try updaterService.launchSwapAndRelaunch(newAppURL: extractedAppURL)
+            addLog(.info, category: "Updater", message: "Installing v\(release.version) and relaunching...")
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            NSApplication.shared.terminate(nil)
+        } catch {
+            updateState = .failed(error.localizedDescription)
+            addLog(.warning, category: "Updater", message: "Update install failed: \(error.localizedDescription)")
+        }
     }
 
     func restartMonitorTimer() {
