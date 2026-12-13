@@ -54,6 +54,8 @@ final class AppCoordinator: ObservableObject {
     let threatMonitor = ThreatMonitorController()
     let serviceBlocker = ServiceBlockerController()
     let systemTelemetry = SystemTelemetryController()
+    let activityTrace = ActivityTraceController()
+    @Published var requestedActivityPID: Int32? = nil
 
     var dataFolderPath: String { appSupportURL.path }
 

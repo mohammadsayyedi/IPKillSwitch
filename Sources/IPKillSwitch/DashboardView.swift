@@ -2,6 +2,7 @@ import SwiftUI
 
 enum DashboardTab: String, CaseIterable, Identifiable {
     case overview
+    case activityMap
     case blocker
     case threats
     case sites
@@ -99,6 +100,7 @@ struct DashboardView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         navTabButton(.overview, title: l10n.t("وضعیت", "Status"), icon: "shield.lefthalf.filled")
+                        navTabButton(.activityMap, title: l10n.t("دیاگرام برنامه‌ها", "Activity Map"), icon: "point.3.connected.trianglepath.dotted")
                         navTabButton(.blocker, title: l10n.t("AI و ضد تونل", "AI & Anti-Tunnel"), icon: "cpu.fill")
                         navTabButton(
                             .threats,
@@ -189,6 +191,8 @@ struct DashboardView: View {
                 switch ui.selectedTab {
                 case .overview:
                     overviewContent
+                case .activityMap:
+                    ActivityMapView(coordinator: coordinator, vm: coordinator.activityTrace)
                 case .blocker:
                     ServiceBlockerView(coordinator: coordinator, blocker: coordinator.serviceBlocker)
                 case .threats:
