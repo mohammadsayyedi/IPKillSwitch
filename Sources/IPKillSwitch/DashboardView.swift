@@ -16,6 +16,8 @@ enum DashboardTab: String, CaseIterable, Identifiable {
 
 final class DashboardViewState: ObservableObject {
     @Published var selectedTab: DashboardTab = .overview
+    @Published var showProfilesSheet: Bool = false
+    @Published var showCommandPalette: Bool = false
 }
 
 struct DashboardView: View {
@@ -75,6 +77,45 @@ struct DashboardView: View {
                     }
 
                     Spacer()
+
+                    // Network Profile Pill (Home / Work / Public Wi-Fi)
+                    Button {
+                        ui.showProfilesSheet = true
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: coordinator.securityV3.activeProfileType.icon)
+                                .font(.caption2)
+                            Text(coordinator.securityV3.activeProfileType.title(l10n: l10n))
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(coordinator.securityV3.activeProfileType.color.opacity(0.14))
+                        .foregroundColor(coordinator.securityV3.activeProfileType.color)
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help(l10n.t("مدیریت پروفایل‌های شبکه (خانه / محل کار / وای‌فای عمومی)", "Manage Network Profiles (Home / Work / Public Wi-Fi)"))
+
+                    // Global Command Palette Button (⌘K)
+                    Button {
+                        ui.showCommandPalette.toggle()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "magnifyingglass")
+                                .font(.caption2)
+                            Text("⌘K")
+                                .font(.caption2.monospaced().weight(.semibold))
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.secondary.opacity(0.14))
+                        .foregroundColor(.primary)
+                        .cornerRadius(6)
+                    }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut("k", modifiers: .command)
+                    .help(l10n.t("جستجوی سریع سراسری (⌘K)", "Global Command Palette (⌘K)"))
 
                     Picker("", selection: $coordinator.settings.language) {
                         ForEach(AppLanguage.allCases) { lang in
@@ -211,8 +252,25 @@ struct DashboardView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(minWidth: 960, minHeight: 580)
+        .frame(minWidth: 1020, minHeight: 620)
         .environment(\.layoutDirection, coordinator.settings.language.isRTL ? .rightToLeft : .leftToRight)
+        .sheet(isPresented: $ui.showProfilesSheet) {
+            NetworkProfilesSheet(coordinator: coordinator, suite: coordinator.securityV3)
+        }
+        .overlay {
+            if ui.showCommandPalette {
+                CommandPaletteView(
+                    coordinator: coordinator,
+                    selectedTab: $ui.selectedTab,
+                    isPresented: $ui.showCommandPalette
+                )
+            }
+        }
+        .onChange(of: coordinator.requestedActivityPID) { newPID in
+            if newPID != nil {
+                ui.selectedTab = .activityMap
+            }
+        }
     }
 
     private var overviewContent: some View {

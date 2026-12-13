@@ -55,6 +55,7 @@ final class AppCoordinator: ObservableObject {
     let serviceBlocker = ServiceBlockerController()
     let systemTelemetry = SystemTelemetryController()
     let activityTrace = ActivityTraceController()
+    let securityV3 = SecuritySuiteV3Controller()
     @Published var requestedActivityPID: Int32? = nil
 
     var dataFolderPath: String { appSupportURL.path }
@@ -287,6 +288,9 @@ final class AppCoordinator: ObservableObject {
                 snapshot.vpnInterfaces = localInfo.vpnInterfaces
                 snapshot.systemProxy = localInfo.systemProxy
                 snapshot.wifiSSID = localInfo.wifiSSID
+        if localInfo.wifiSSID != "—" && localInfo.wifiSSID != "Wi-Fi Off" {
+            securityV3.handleSSIDChange(localInfo.wifiSSID, coordinator: self)
+        }
                 snapshot.localIP = localInfo.localIP
 
                 let vpnRecovered = baseline.vpnActive && localInfo.vpnActive
@@ -320,6 +324,9 @@ final class AppCoordinator: ObservableObject {
         snapshot.dnsServers = localInfo.dnsServers
         snapshot.interfaceName = localInfo.interfaceName
         snapshot.wifiSSID = localInfo.wifiSSID
+        if localInfo.wifiSSID != "—" && localInfo.wifiSSID != "Wi-Fi Off" {
+            securityV3.handleSSIDChange(localInfo.wifiSSID, coordinator: self)
+        }
         snapshot.vpnActive = localInfo.vpnActive
         snapshot.vpnInterfaces = localInfo.vpnInterfaces
         snapshot.systemProxy = localInfo.systemProxy

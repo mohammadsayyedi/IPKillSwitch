@@ -79,6 +79,7 @@ enum ActivityOperation: String, Codable, Hashable {
     case childProcess = "Child process"
     case firewallBlocked = "Blocked"
     case firewallAlert = "Threat alert"
+    case sensitiveFileAccess = "Sensitive file"
 
     var category: ActivityCategory {
         switch self {
@@ -92,7 +93,7 @@ enum ActivityOperation: String, Codable, Hashable {
             return .system
         case .childProcess:
             return .process
-        case .firewallBlocked, .firewallAlert:
+        case .firewallBlocked, .firewallAlert, .sensitiveFileAccess:
             return .firewall
         }
     }
@@ -119,6 +120,8 @@ enum ActivityOperation: String, Codable, Hashable {
             return Color(red: 0.50, green: 0.84, blue: 0.44)
         case .firewallBlocked, .firewallAlert:
             return Color(red: 0.96, green: 0.35, blue: 0.38)
+        case .sensitiveFileAccess:
+            return Color(red: 0.98, green: 0.26, blue: 0.54)
         }
     }
 
@@ -136,6 +139,8 @@ enum ActivityOperation: String, Codable, Hashable {
             return "arrow.triangle.branch"
         case .firewallBlocked, .firewallAlert:
             return "shield.slash.fill"
+        case .sensitiveFileAccess:
+            return "lock.trianglebadge.exclamationmark.fill"
         }
     }
 }
@@ -172,15 +177,28 @@ struct ActivityTargetNode: Identifiable, Hashable {
     let remoteIP: String?
     let remotePort: Int?
     let hostname: String?
+    let countryCode: String?
     let countryFlag: String?
     let isInternet: Bool
     let timestamp: Date
     let eventCount: Int
     let isBlocked: Bool
     let isSuspicious: Bool
+    let isSensitive: Bool
+    let sensitiveReason: String?
     let bytesOut: UInt64
     let bytesIn: UInt64
     let detail: String
+}
+
+struct ActivityTimelineFrame: Identifiable {
+    let id = UUID()
+    let timestamp: Date
+    let nodes: [ActivityTargetNode]
+    let internetCount: Int
+    let systemCount: Int
+    let sensitiveCount: Int
+    let eventBurstCount: Int
 }
 
 struct ActivityEvent: Identifiable, Hashable {
@@ -230,6 +248,7 @@ struct ProcessActivitySnapshot {
     let pid: Int32
     let nodes: [ActivityTargetNode]
     let events: [ActivityEvent]
+    let sensitiveMatches: [(path: String, categoryFA: String, categoryEN: String, severity: ThreatSeverity)]
     let internetNodeCount: Int
     let systemNodeCount: Int
     let childProcessCount: Int
@@ -391,6 +410,7 @@ actor ProcessActivityService {
 
         var nodesByID: [String: ActivityTargetNode] = [:]
         var emittedEvents: [ActivityEvent] = []
+        var sensitiveMatches: [(path: String, categoryFA: String, categoryEN: String, severity: ThreatSeverity)] = []
         let prevIDs = previousNodeIDs[pid] ?? []
         let isInitialSnapshot = prevIDs.isEmpty
         var hits = nodeHitCounts[pid] ?? [:]
@@ -429,6 +449,7 @@ actor ProcessActivityService {
             let nodeID = "net-\(conn.protocolType)-\(conn.remoteIP):\(conn.remotePort)"
             hits[nodeID, default: 0] += 1
 
+            let cc = conn.geoIP?.countryCode.uppercased()
             let flag = conn.geoIP.map { AppInfo.flagEmoji(for: $0.countryCode) }
             let geoSummary = conn.geoIP.map { "\($0.country)\($0.isp.isEmpty ? "" : " • \($0.isp)")" } ?? ""
             let hostLabel = conn.remoteHostname.map { "\($0) • " } ?? ""
@@ -446,12 +467,15 @@ actor ProcessActivityService {
                 remoteIP: conn.remoteIP,
                 remotePort: conn.remotePort,
                 hostname: conn.remoteHostname,
+                countryCode: cc,
                 countryFlag: flag,
                 isInternet: true,
                 timestamp: now,
                 eventCount: hits[nodeID] ?? 1,
                 isBlocked: isBlocked,
                 isSuspicious: isSuspicious,
+                isSensitive: false,
+                sensitiveReason: nil,
                 bytesOut: conn.bytesOut,
                 bytesIn: conn.bytesIn,
                 detail: detail
@@ -534,12 +558,15 @@ actor ProcessActivityService {
                             remoteIP: rIP,
                             remotePort: rPort,
                             hostname: nil,
+                            countryCode: nil,
                             countryFlag: nil,
                             isInternet: true,
                             timestamp: now,
                             eventCount: hits[nodeID] ?? 1,
                             isBlocked: isBlocked,
                             isSuspicious: false,
+                            isSensitive: false,
+                            sensitiveReason: nil,
                             bytesOut: 0,
                             bytesIn: 0,
                             detail: "\(proto) \(item.tcpState.isEmpty ? "ACTIVE" : item.tcpState) (Local: \(parts[0]))"
@@ -574,12 +601,15 @@ actor ProcessActivityService {
                         remoteIP: nil,
                         remotePort: nil,
                         hostname: nil,
+                        countryCode: nil,
                         countryFlag: nil,
                         isInternet: true,
                         timestamp: now,
                         eventCount: hits[nodeID] ?? 1,
                         isBlocked: false,
                         isSuspicious: false,
+                        isSensitive: false,
+                        sensitiveReason: nil,
                         bytesOut: 0,
                         bytesIn: 0,
                         detail: "\(proto) Listener on \(name)"
@@ -617,12 +647,15 @@ actor ProcessActivityService {
                     remoteIP: nil,
                     remotePort: nil,
                     hostname: nil,
+                    countryCode: nil,
                     countryFlag: nil,
                     isInternet: false,
                     timestamp: now,
                     eventCount: hits[nodeID] ?? 1,
                     isBlocked: false,
                     isSuspicious: false,
+                    isSensitive: false,
+                    sensitiveReason: nil,
                     bytesOut: 0,
                     bytesIn: 0,
                     detail: "Unix Domain Socket (FD: \(item.fd)) • \(name)"
@@ -655,30 +688,40 @@ actor ProcessActivityService {
                     continue
                 }
 
-                let op = operationForAccess(access: item.access, fd: item.fd)
+                let baseOp = operationForAccess(access: item.access, fd: item.fd)
+                let sensitiveHit = SensitivePathGuard.check(path: name, processName: process.name)
+                let op: ActivityOperation = sensitiveHit != nil ? .sensitiveFileAccess : baseOp
+                let cat: ActivityCategory = sensitiveHit != nil ? .firewall : .files
                 let nodeID = "file-\(op.rawValue)-\(name)"
                 if nodesByID[nodeID] != nil { continue }
                 hits[nodeID, default: 0] += 1
 
+                if let hit = sensitiveHit {
+                    sensitiveMatches.append((path: name, categoryFA: hit.categoryFA, categoryEN: hit.categoryEN, severity: hit.severity))
+                }
+
                 nodesByID[nodeID] = ActivityTargetNode(
                     id: nodeID,
-                    category: .files,
+                    category: cat,
                     operation: op,
                     title: shortenedPath(name),
-                    subtitle: "Files • \(process.name)",
+                    subtitle: sensitiveHit != nil ? "⚠️ \(sensitiveHit!.categoryEN) • \(process.name)" : "Files • \(process.name)",
                     pathOrDestination: name,
                     remoteIP: nil,
                     remotePort: nil,
                     hostname: nil,
+                    countryCode: nil,
                     countryFlag: nil,
                     isInternet: false,
                     timestamp: now,
                     eventCount: hits[nodeID] ?? 1,
                     isBlocked: false,
-                    isSuspicious: false,
+                    isSuspicious: sensitiveHit != nil,
+                    isSensitive: sensitiveHit != nil,
+                    sensitiveReason: sensitiveHit?.categoryEN,
                     bytesOut: 0,
                     bytesIn: 0,
-                    detail: "FD: \(item.fd) | Mode: \(op.rawValue) | Type: \(typeUpper)\n\(name)"
+                    detail: "FD: \(item.fd) | Mode: \(baseOp.rawValue) | Type: \(typeUpper)\n\(name)"
                 )
 
                 if isInitialSnapshot || !prevIDs.contains(nodeID) {
@@ -686,10 +729,10 @@ actor ProcessActivityService {
                         timestamp: now,
                         pid: pid,
                         processName: process.name,
-                        category: .files,
+                        category: cat,
                         operation: op,
                         pathOrDestination: name,
-                        result: "Observed",
+                        result: sensitiveHit != nil ? "Sensitive (\(sensitiveHit!.categoryEN))" : "Observed",
                         detail: "FD \(item.fd) (\(typeUpper))",
                         targetNodeID: nodeID,
                         isInternet: false
@@ -711,12 +754,15 @@ actor ProcessActivityService {
                 remoteIP: nil,
                 remotePort: nil,
                 hostname: nil,
+                countryCode: nil,
                 countryFlag: nil,
                 isInternet: false,
                 timestamp: now,
                 eventCount: hits[pipeID] ?? 1,
                 isBlocked: false,
                 isSuspicious: false,
+                isSensitive: false,
+                sensitiveReason: nil,
                 bytesOut: 0,
                 bytesIn: 0,
                 detail: "\(pipeCount) active inter-process communication pipe descriptors"
@@ -752,12 +798,15 @@ actor ProcessActivityService {
                 remoteIP: nil,
                 remotePort: nil,
                 hostname: nil,
+                countryCode: nil,
                 countryFlag: nil,
                 isInternet: false,
                 timestamp: now,
                 eventCount: hits[nodeID] ?? 1,
                 isBlocked: false,
                 isSuspicious: child.severity >= .suspicious,
+                isSensitive: false,
+                sensitiveReason: nil,
                 bytesOut: child.bytesOut,
                 bytesIn: child.bytesIn,
                 detail: "Child PID \(child.pid) | Path: \(child.executablePath)"
@@ -792,6 +841,7 @@ actor ProcessActivityService {
             pid: pid,
             nodes: sortedNodes,
             events: emittedEvents,
+            sensitiveMatches: sensitiveMatches,
             internetNodeCount: sortedNodes.filter { $0.isInternet }.count,
             systemNodeCount: sortedNodes.filter { !$0.isInternet }.count,
             childProcessCount: children.count,
@@ -887,19 +937,20 @@ actor ProcessActivityService {
 
     private func sortPriority(for node: ActivityTargetNode) -> Int {
         switch node.operation {
-        case .firewallBlocked: return 0
-        case .firewallAlert: return 1
-        case .tcpTransfer: return 2
-        case .udpTransfer: return 3
-        case .listening: return 4
-        case .dnsLookup: return 5
-        case .fileWrite: return 6
-        case .fileReadWrite: return 7
-        case .fileRead: return 8
-        case .fileOpen: return 9
-        case .ipcSocket: return 10
-        case .pipe: return 11
-        case .childProcess: return 12
+        case .sensitiveFileAccess: return 0
+        case .firewallBlocked: return 1
+        case .firewallAlert: return 2
+        case .tcpTransfer: return 3
+        case .udpTransfer: return 4
+        case .listening: return 5
+        case .dnsLookup: return 6
+        case .fileWrite: return 7
+        case .fileReadWrite: return 8
+        case .fileRead: return 9
+        case .fileOpen: return 10
+        case .ipcSocket: return 11
+        case .pipe: return 12
+        case .childProcess: return 13
         }
     }
 
@@ -970,6 +1021,20 @@ final class ActivityTraceController: ObservableObject {
     @Published var systemNodeCount: Int = 0
     @Published var childProcessCount: Int = 0
 
+    // Replay Timeline
+    @Published var timelineFrames: [ActivityTimelineFrame] = []
+    @Published var isReplaying: Bool = false
+    @Published var replayIndex: Int = 0
+    @Published var isReplayPlaying: Bool = false
+
+    // View UI State (avoid @State macro for CLI swiftc compatibility)
+    @Published var visualMode: ActivityVisualMode = .diagram
+    @Published var showPerAppRulesSheet: Bool = false
+    @Published var showBehavior24hSheet: Bool = false
+    @Published var selectedGeoCountryCode: String? = nil
+
+    private var replayTimer: Timer?
+
     private let service = ProcessActivityService()
     private var pollTimer: Timer?
     private var iconCache: [String: NSImage] = [:]
@@ -998,9 +1063,23 @@ final class ActivityTraceController: ObservableObject {
         }
     }
 
+    var activeNodes: [ActivityTargetNode] {
+        if isReplaying, !timelineFrames.isEmpty {
+            let clamped = min(max(0, replayIndex), timelineFrames.count - 1)
+            return timelineFrames[clamped].nodes
+        }
+        return targetNodes
+    }
+
+    var currentReplayTimestamp: Date? {
+        guard isReplaying, !timelineFrames.isEmpty else { return nil }
+        let clamped = min(max(0, replayIndex), timelineFrames.count - 1)
+        return timelineFrames[clamped].timestamp
+    }
+
     var filteredNodes: [ActivityTargetNode] {
         let query = eventSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        return targetNodes.filter { node in
+        return activeNodes.filter { node in
             switch scopeFilter {
             case .all: break
             case .internet:
@@ -1077,13 +1156,59 @@ final class ActivityTraceController: ObservableObject {
     func stop() {
         pollTimer?.invalidate()
         pollTimer = nil
+        stopReplayPlayback()
+    }
+
+    func toggleReplayMode() {
+        if isReplaying {
+            stopReplayPlayback()
+            isReplaying = false
+        } else {
+            guard !timelineFrames.isEmpty else { return }
+            isReplaying = true
+            replayIndex = max(0, timelineFrames.count - 1)
+        }
+    }
+
+    func toggleReplayPlayback() {
+        if isReplayPlaying {
+            stopReplayPlayback()
+        } else {
+            guard !timelineFrames.isEmpty else { return }
+            if !isReplaying { isReplaying = true }
+            if replayIndex >= timelineFrames.count - 1 {
+                replayIndex = 0
+            }
+            isReplayPlaying = true
+            replayTimer?.invalidate()
+            replayTimer = Timer.scheduledTimer(withTimeInterval: 0.7, repeats: true) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self else { return }
+                    if self.replayIndex + 1 < self.timelineFrames.count {
+                        self.replayIndex += 1
+                    } else {
+                        self.stopReplayPlayback()
+                    }
+                }
+            }
+        }
+    }
+
+    func stopReplayPlayback() {
+        replayTimer?.invalidate()
+        replayTimer = nil
+        isReplayPlaying = false
     }
 
     func selectProcess(_ pid: Int32) {
         guard selectedPID != pid else { return }
+        stopReplayPlayback()
+        isReplaying = false
         selectedPID = pid
         selectedNodeID = nil
         targetNodes = []
+        timelineFrames = []
+        replayIndex = 0
         Task {
             await service.resetHistory(for: pid)
             await inspectSelectedProcess()
@@ -1118,6 +1243,9 @@ final class ActivityTraceController: ObservableObject {
         )
         self.processes = fetched
 
+        // Keep Per-App Firewall, New-App Alerts & 24h Behavior profiles synced
+        coordinator.securityV3.ingestConnections(coordinator.threatMonitor.connections, coordinator: coordinator)
+
         if let current = selectedPID, !fetched.contains(where: { $0.pid == current }) {
             selectedPID = nil
         }
@@ -1146,6 +1274,38 @@ final class ActivityTraceController: ObservableObject {
         systemNodeCount = snapshot.systemNodeCount
         childProcessCount = snapshot.childProcessCount
         lastUpdated = snapshot.capturedAt
+
+        // Record Sensitive File Alerts into SecuritySuiteV3
+        for match in snapshot.sensitiveMatches {
+            coordinator.securityV3.recordSensitiveFileAccess(
+                pid: proc.pid,
+                processName: proc.name,
+                path: match.path,
+                categoryFA: match.categoryFA,
+                categoryEN: match.categoryEN,
+                severity: match.severity
+            )
+        }
+
+        // Append frame to Replay Timeline buffer (up to 120 frames = ~5 min history)
+        let frame = ActivityTimelineFrame(
+            timestamp: snapshot.capturedAt,
+            nodes: snapshot.nodes,
+            internetCount: snapshot.internetNodeCount,
+            systemCount: snapshot.systemNodeCount,
+            sensitiveCount: snapshot.sensitiveMatches.count,
+            eventBurstCount: max(1, snapshot.events.count)
+        )
+        timelineFrames.append(frame)
+        if timelineFrames.count > 120 {
+            timelineFrames.removeFirst(timelineFrames.count - 120)
+            if isReplaying && replayIndex > 0 {
+                replayIndex = max(0, replayIndex - 1)
+            }
+        }
+        if !isReplaying {
+            replayIndex = max(0, timelineFrames.count - 1)
+        }
 
         if !snapshot.events.isEmpty {
             events.insert(contentsOf: snapshot.events.reversed(), at: 0)

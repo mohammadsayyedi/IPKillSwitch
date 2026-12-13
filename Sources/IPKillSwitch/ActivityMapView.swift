@@ -2,11 +2,28 @@ import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
 
+enum ActivityVisualMode: String, CaseIterable, Identifiable {
+    case diagram = "Diagram"
+    case geoMap = "Geo Map"
+    case split = "Split"
+
+    var id: String { rawValue }
+
+    var icon: String {
+        switch self {
+        case .diagram: return "point.3.connected.trianglepath.dotted"
+        case .geoMap: return "globe.europe.africa.fill"
+        case .split: return "rectangle.split.2x1"
+        }
+    }
+}
+
 struct ActivityMapView: View {
     @ObservedObject var coordinator: AppCoordinator
     @ObservedObject var vm: ActivityTraceController
 
     private var l10n: L10n { coordinator.l10n }
+    private var suite: SecuritySuiteV3Controller { coordinator.securityV3 }
 
     private let bgCanvas = Color(red: 0.047, green: 0.063, blue: 0.094)
     private let bgPanel = Color(red: 0.067, green: 0.086, blue: 0.122)
@@ -23,6 +40,18 @@ struct ActivityMapView: View {
             topHeaderBar
             Rectangle().fill(borderSubtle).frame(height: 1)
 
+            // Live New-App Connection Alert (Little Snitch style)
+            if let alert = coordinator.securityV3.pendingAppAlerts.first {
+                newAppAlertBanner(alert)
+                Rectangle().fill(Color.orange.opacity(0.35)).frame(height: 1)
+            }
+
+            // Live Sensitive File Watch Alert
+            if let sensitive = coordinator.securityV3.sensitiveAlerts.first {
+                sensitiveFileBanner(sensitive)
+                Rectangle().fill(Color.pink.opacity(0.4)).frame(height: 1)
+            }
+
             HStack(spacing: 0) {
                 processesSidebar
                     .frame(width: 248)
@@ -36,12 +65,17 @@ struct ActivityMapView: View {
                     activityMapSection
                         .frame(minHeight: 270, maxHeight: .infinity)
 
+                    if vm.isReplaying && !vm.timelineFrames.isEmpty {
+                        Rectangle().fill(Color.purple.opacity(0.4)).frame(height: 1)
+                        replayTimelineBar
+                    }
+
                     Rectangle()
                         .fill(borderSubtle)
                         .frame(height: 1)
 
                     eventLogSection
-                        .frame(minHeight: 195, maxHeight: 280)
+                        .frame(minHeight: 185, maxHeight: 265)
                 }
                 .background(bgCanvas)
             }
@@ -51,6 +85,16 @@ struct ActivityMapView: View {
         }
         .background(bgCanvas)
         .environment(\.layoutDirection, .leftToRight)
+        .sheet(isPresented: $vm.showPerAppRulesSheet) {
+            PerAppRulesSheet(coordinator: coordinator, suite: coordinator.securityV3)
+        }
+        .sheet(isPresented: $vm.showBehavior24hSheet) {
+            AppBehavior24hSheet(
+                coordinator: coordinator,
+                suite: coordinator.securityV3,
+                focusProcessName: vm.selectedProcess?.name
+            )
+        }
         .onAppear {
             vm.start(with: coordinator)
             if let pid = coordinator.requestedActivityPID {
@@ -67,6 +111,175 @@ struct ActivityMapView: View {
         .onDisappear {
             vm.stop()
         }
+    }
+
+    // MARK: - v3.0 Banners & Replay Timeline Bar
+
+    private func newAppAlertBanner(_ alert: NewAppConnectionAlert) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "hand.raised.app.fill")
+                .font(.system(size: 14))
+                .foregroundColor(.orange)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(l10n.t("اتصال جدید به اینترنت: \(alert.processName) (PID \(alert.pid))", "New Internet Connection: \(alert.processName) (PID \(alert.pid))"))
+                    .font(.system(size: 11.5, weight: .bold))
+                    .foregroundColor(.orange)
+                Text("\(alert.countryFlag ?? "🌐") \(alert.hostname ?? alert.remoteIP):\(alert.remotePort) • \(alert.executablePath)")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundColor(.white.opacity(0.8))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+
+            Spacer()
+
+            Button(l10n.t("اجازه", "Allow App")) {
+                coordinator.securityV3.setPerAppRule(
+                    processName: alert.processName,
+                    executablePath: alert.executablePath,
+                    destination: "*",
+                    action: .allow,
+                    coordinator: coordinator
+                )
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+
+            Button(l10n.t("بلاک این اپ", "Block App")) {
+                coordinator.securityV3.setPerAppRule(
+                    processName: alert.processName,
+                    executablePath: alert.executablePath,
+                    destination: "*",
+                    action: .block,
+                    coordinator: coordinator
+                )
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.red)
+            .controlSize(.mini)
+
+            Button {
+                coordinator.securityV3.dismissAlert(alert)
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundColor(.white.opacity(0.6))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .background(Color.orange.opacity(0.14))
+    }
+
+    private func sensitiveFileBanner(_ match: SensitiveFileMatch) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "lock.trianglebadge.exclamationmark.fill")
+                .font(.system(size: 14))
+                .foregroundColor(Color(red: 0.98, green: 0.26, blue: 0.54))
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(l10n.t("⚠️ دسترسی به فایل حساس (\(match.categoryFA)): \(match.processName)", "⚠️ Sensitive File Access (\(match.categoryEN)): \(match.processName)"))
+                    .font(.system(size: 11.5, weight: .bold))
+                    .foregroundColor(Color(red: 0.98, green: 0.36, blue: 0.62))
+                Text(match.path)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundColor(.white.opacity(0.85))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+
+            Spacer()
+
+            Button(l10n.t("بررسی", "Inspect")) {
+                vm.selectProcess(match.pid)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+
+            Button {
+                coordinator.securityV3.clearSensitiveAlerts()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundColor(.white.opacity(0.6))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .background(Color(red: 0.98, green: 0.26, blue: 0.54).opacity(0.14))
+    }
+
+    private var replayTimelineBar: some View {
+        HStack(spacing: 10) {
+            Button {
+                vm.toggleReplayPlayback()
+            } label: {
+                Image(systemName: vm.isReplayPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundColor(.white)
+                    .frame(width: 24, height: 24)
+                    .background(Color.purple.opacity(0.45))
+                    .cornerRadius(6)
+            }
+            .buttonStyle(.plain)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text("REPLAY TIMELINE")
+                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                    .foregroundColor(Color(red: 0.80, green: 0.65, blue: 1.0))
+                if let ts = vm.currentReplayTimestamp {
+                    Text(Self.timeFormatter.string(from: ts))
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundColor(.white)
+                }
+            }
+            .frame(width: 96, alignment: .leading)
+
+            // Mini intensity bar chart + slider
+            VStack(spacing: 3) {
+                HStack(alignment: .bottom, spacing: 2) {
+                    ForEach(Array(vm.timelineFrames.enumerated()), id: \.element.id) { idx, frame in
+                        let barHeight = min(14.0, max(3.0, Double(frame.internetCount + frame.systemCount) * 0.7))
+                        let color: Color = frame.sensitiveCount > 0 ? .pink : (idx == vm.replayIndex ? .purple : Color(red: 0.22, green: 0.74, blue: 0.97).opacity(0.5))
+                        RoundedRectangle(cornerRadius: 1.5)
+                            .fill(color)
+                            .frame(maxWidth: .infinity, minHeight: barHeight, maxHeight: barHeight)
+                            .onTapGesture {
+                                vm.replayIndex = idx
+                            }
+                    }
+                }
+                .frame(height: 15)
+
+                Slider(
+                    value: Binding(
+                        get: { Double(vm.replayIndex) },
+                        set: { vm.replayIndex = Int($0.rounded()) }
+                    ),
+                    in: 0...Double(max(1, vm.timelineFrames.count - 1)),
+                    step: 1
+                )
+                .controlSize(.mini)
+                .tint(.purple)
+            }
+
+            Text("\(vm.replayIndex + 1)/\(vm.timelineFrames.count)")
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundColor(.white.opacity(0.65))
+                .frame(width: 44, alignment: .trailing)
+
+            Button(l10n.t("بازگشت به زنده", "Back to Live")) {
+                vm.toggleReplayMode()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .background(Color(red: 0.08, green: 0.06, blue: 0.14))
     }
 
     // MARK: - Top Header Bar
@@ -152,6 +365,99 @@ struct ActivityMapView: View {
             }
             .buttonStyle(.plain)
             .help(l10n.t("نمایش کتابخانه‌ها و فریم‌ورک‌های سیستمی macOS", "Include read-only macOS system frameworks and dylibs"))
+
+            // View Mode Switch (Diagram / Geo Map / Split)
+            HStack(spacing: 2) {
+                ForEach(ActivityVisualMode.allCases) { mode in
+                    Button {
+                        vm.visualMode = mode
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: mode.icon)
+                                .font(.system(size: 10))
+                            Text(mode.rawValue)
+                                .font(.system(size: 10.5, weight: .medium))
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 5)
+                        .background(vm.visualMode == mode ? Color(red: 0.16, green: 0.25, blue: 0.38) : Color.clear)
+                        .foregroundColor(vm.visualMode == mode ? .white : Color.white.opacity(0.6))
+                        .cornerRadius(5)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(2)
+            .background(Color.white.opacity(0.05))
+            .overlay(RoundedRectangle(cornerRadius: 7).stroke(borderSubtle, lineWidth: 1))
+            .cornerRadius(7)
+
+            // Replay Timeline Toggle
+            Button {
+                vm.toggleReplayMode()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "clock.arrow.trianglehead.counterclockwise.rotate.90")
+                        .font(.system(size: 10))
+                    Text("Replay")
+                        .font(.system(size: 11, weight: .medium))
+                    if !vm.timelineFrames.isEmpty {
+                        Text("\(vm.timelineFrames.count)")
+                            .font(.system(size: 9, weight: .bold, design: .monospaced))
+                            .foregroundColor(vm.isReplaying ? .purple : .white.opacity(0.5))
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(vm.isReplaying ? Color.purple.opacity(0.24) : Color.white.opacity(0.06))
+                .foregroundColor(vm.isReplaying ? Color(red: 0.80, green: 0.65, blue: 1.0) : .white.opacity(0.9))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(vm.isReplaying ? Color.purple.opacity(0.6) : borderSubtle, lineWidth: 1))
+                .cornerRadius(6)
+            }
+            .buttonStyle(.plain)
+
+            // Per-App Rules Sheet
+            Button {
+                vm.showPerAppRulesSheet = true
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "hand.raised.app.fill")
+                        .font(.system(size: 10))
+                    Text("Rules")
+                        .font(.system(size: 11, weight: .medium))
+                    if !coordinator.securityV3.perAppRules.isEmpty {
+                        Text("\(coordinator.securityV3.perAppRules.count)")
+                            .font(.system(size: 9, weight: .bold, design: .monospaced))
+                            .foregroundColor(.orange)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(Color.white.opacity(0.06))
+                .foregroundColor(.white.opacity(0.9))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(borderSubtle, lineWidth: 1))
+                .cornerRadius(6)
+            }
+            .buttonStyle(.plain)
+
+            // 24h Behavior Profile Sheet
+            Button {
+                vm.showBehavior24hSheet = true
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "chart.bar.doc.horizontal")
+                        .font(.system(size: 10))
+                    Text("24h")
+                        .font(.system(size: 11, weight: .medium))
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(Color.white.opacity(0.06))
+                .foregroundColor(.cyan)
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.cyan.opacity(0.35), lineWidth: 1))
+                .cornerRadius(6)
+            }
+            .buttonStyle(.plain)
 
             // Pause View
             Button {
@@ -363,23 +669,107 @@ struct ActivityMapView: View {
 
             ZStack(alignment: .bottom) {
                 if let proc = vm.selectedProcess {
-                    ActivityDiagramCanvas(
-                        process: proc,
-                        processIcon: vm.icon(for: proc),
-                        nodes: vm.filteredNodes,
-                        selectedNodeID: $vm.selectedNodeID,
-                        isPaused: vm.isPaused,
-                        onRevealProcess: { coordinator.threatMonitor.revealInFinder(path: proc.executablePath) },
-                        onKillProcess: {
-                            Task { await coordinator.threatMonitor.killProcess(pid: proc.pid, name: proc.name, l10n: l10n) }
-                        },
-                        onBlockIP: { ip in
-                            Task { await coordinator.threatMonitor.blockIP(ip, l10n: l10n) }
-                        },
-                        onRevealPath: { path in
-                            coordinator.threatMonitor.revealInFinder(path: path)
+                    Group {
+                        switch vm.visualMode {
+                        case .diagram:
+                            ActivityDiagramCanvas(
+                                process: proc,
+                                processIcon: vm.icon(for: proc),
+                                isProcessBlocked: coordinator.securityV3.isProcessBlocked(proc.name),
+                                nodes: vm.filteredNodes,
+                                selectedNodeID: $vm.selectedNodeID,
+                                isPaused: vm.isPaused || vm.isReplaying,
+                                onRevealProcess: { coordinator.threatMonitor.revealInFinder(path: proc.executablePath) },
+                                onBlockApp: {
+                                    coordinator.securityV3.setPerAppRule(
+                                        processName: proc.name,
+                                        executablePath: proc.executablePath,
+                                        destination: "*",
+                                        action: .block,
+                                        coordinator: coordinator
+                                    )
+                                },
+                                onAllowApp: {
+                                    coordinator.securityV3.setPerAppRule(
+                                        processName: proc.name,
+                                        executablePath: proc.executablePath,
+                                        destination: "*",
+                                        action: .allow,
+                                        coordinator: coordinator
+                                    )
+                                },
+                                onKillProcess: {
+                                    Task { await coordinator.threatMonitor.killProcess(pid: proc.pid, name: proc.name, l10n: l10n) }
+                                },
+                                onBlockIP: { ip in
+                                    Task { await coordinator.threatMonitor.blockIP(ip, l10n: l10n) }
+                                },
+                                onRevealPath: { path in
+                                    coordinator.threatMonitor.revealInFinder(path: path)
+                                }
+                            )
+                        case .geoMap:
+                            GeoConnectionMapView(
+                                processName: proc.name,
+                                originCountryCode: coordinator.snapshot.countryCode,
+                                originIP: coordinator.snapshot.publicIP == "—" ? "" : coordinator.snapshot.publicIP,
+                                nodes: vm.filteredNodes,
+                                selectedNodeID: $vm.selectedNodeID,
+                                selectedCountryCode: $vm.selectedGeoCountryCode,
+                                isPaused: vm.isPaused || vm.isReplaying
+                            )
+                        case .split:
+                            HStack(spacing: 0) {
+                                ActivityDiagramCanvas(
+                                    process: proc,
+                                    processIcon: vm.icon(for: proc),
+                                    isProcessBlocked: coordinator.securityV3.isProcessBlocked(proc.name),
+                                    nodes: vm.filteredNodes,
+                                    selectedNodeID: $vm.selectedNodeID,
+                                    isPaused: vm.isPaused || vm.isReplaying,
+                                    onRevealProcess: { coordinator.threatMonitor.revealInFinder(path: proc.executablePath) },
+                                    onBlockApp: {
+                                        coordinator.securityV3.setPerAppRule(
+                                            processName: proc.name,
+                                            executablePath: proc.executablePath,
+                                            destination: "*",
+                                            action: .block,
+                                            coordinator: coordinator
+                                        )
+                                    },
+                                    onAllowApp: {
+                                        coordinator.securityV3.setPerAppRule(
+                                            processName: proc.name,
+                                            executablePath: proc.executablePath,
+                                            destination: "*",
+                                            action: .allow,
+                                            coordinator: coordinator
+                                        )
+                                    },
+                                    onKillProcess: {
+                                        Task { await coordinator.threatMonitor.killProcess(pid: proc.pid, name: proc.name, l10n: l10n) }
+                                    },
+                                    onBlockIP: { ip in
+                                        Task { await coordinator.threatMonitor.blockIP(ip, l10n: l10n) }
+                                    },
+                                    onRevealPath: { path in
+                                        coordinator.threatMonitor.revealInFinder(path: path)
+                                    }
+                                )
+                                Rectangle().fill(borderSubtle).frame(width: 1)
+                                GeoConnectionMapView(
+                                    processName: proc.name,
+                                    originCountryCode: coordinator.snapshot.countryCode,
+                                    originIP: coordinator.snapshot.publicIP == "—" ? "" : coordinator.snapshot.publicIP,
+                                    nodes: vm.filteredNodes,
+                                    selectedNodeID: $vm.selectedNodeID,
+                                    selectedCountryCode: $vm.selectedGeoCountryCode,
+                                    isPaused: vm.isPaused || vm.isReplaying
+                                )
+                                .frame(minWidth: 310, maxWidth: 420)
+                            }
                         }
-                    )
+                    }
                 } else {
                     VStack(spacing: 10) {
                         Image(systemName: "point.3.connected.trianglepath.dotted")
@@ -788,10 +1178,13 @@ private struct MiniSparklineView: View {
 private struct ActivityDiagramCanvas: View {
     let process: MonitoredProcess
     let processIcon: NSImage
+    let isProcessBlocked: Bool
     let nodes: [ActivityTargetNode]
     @Binding var selectedNodeID: String?
     let isPaused: Bool
     let onRevealProcess: () -> Void
+    let onBlockApp: () -> Void
+    let onAllowApp: () -> Void
     let onKillProcess: () -> Void
     let onBlockIP: (String) -> Void
     let onRevealPath: (String) -> Void
@@ -965,10 +1358,21 @@ private struct ActivityDiagramCanvas: View {
                 .cornerRadius(7)
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(process.name)
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundColor(.white)
-                    .lineLimit(1)
+                HStack(spacing: 5) {
+                    Text(process.name)
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                    if isProcessBlocked {
+                        Text("BLOCKED")
+                            .font(.system(size: 8, weight: .bold))
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(Color.red.opacity(0.28))
+                            .foregroundColor(.red)
+                            .cornerRadius(3)
+                    }
+                }
 
                 Text("PID \(process.pid)  •  CPU \(String(format: "%.1f%%", process.cpuPercent))")
                     .font(.system(size: 10, design: .monospaced))
@@ -1000,6 +1404,12 @@ private struct ActivityDiagramCanvas: View {
         .cornerRadius(10)
         .shadow(color: Color(red: 0.22, green: 0.74, blue: 0.97).opacity(0.18), radius: 10, x: 0, y: 0)
         .contextMenu {
+            if isProcessBlocked {
+                Button("Allow App Internet Access") { onAllowApp() }
+            } else {
+                Button("Block App Internet Access (Per-App Rule)") { onBlockApp() }
+            }
+            Divider()
             Button("Reveal Executable in Finder") { onRevealProcess() }
             Button("Copy Executable Path") {
                 NSPasteboard.general.clearContents()
@@ -1032,7 +1442,15 @@ private struct ActivityDiagramCanvas: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
 
-                    if node.isBlocked {
+                    if node.isSensitive {
+                        Text("SENSITIVE")
+                            .font(.system(size: 8, weight: .bold))
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(Color(red: 0.98, green: 0.26, blue: 0.54).opacity(0.28))
+                            .foregroundColor(Color(red: 0.98, green: 0.36, blue: 0.62))
+                            .cornerRadius(3)
+                    } else if node.isBlocked {
                         Text("BLOCKED")
                             .font(.system(size: 8, weight: .bold))
                             .padding(.horizontal, 4)
