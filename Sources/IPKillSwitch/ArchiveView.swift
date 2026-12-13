@@ -74,104 +74,102 @@ struct ArchiveView: View {
     }
 
     var body: some View {
-        VStack(spacing: 14) {
-            // Stats Cards
-            HStack(spacing: 12) {
-                statCard(
-                    title: l10n.t("کل رکوردها", "Total Logs"),
-                    value: "\(coordinator.archive.count)",
-                    icon: "clock.arrow.circlepath",
-                    color: .blue
-                )
-                statCard(
-                    title: l10n.t("IPهای یکتا", "Unique IPs"),
-                    value: "\(uniquePublicIPsCount)",
-                    icon: "globe",
-                    color: .indigo
-                )
-                statCard(
-                    title: l10n.t("شبکه‌های Wi-Fi", "Wi-Fi Networks"),
-                    value: "\(uniqueWiFiCount)",
-                    icon: "wifi",
-                    color: .teal
-                )
-                statCard(
-                    title: l10n.t("تعداد کیل سوییچ", "Kill Switches"),
-                    value: "\(triggeredCount)",
-                    icon: "exclamationmark.shield.fill",
-                    color: .red
-                )
-            }
+        ScrollView {
+            LazyVStack(spacing: 14) {
+                // Stats Cards
+                HStack(spacing: 12) {
+                    statCard(
+                        title: l10n.t("کل رکوردها", "Total Logs"),
+                        value: "\(coordinator.archive.count)",
+                        icon: "clock.arrow.circlepath",
+                        color: .blue
+                    )
+                    statCard(
+                        title: l10n.t("IPهای یکتا", "Unique IPs"),
+                        value: "\(uniquePublicIPsCount)",
+                        icon: "globe",
+                        color: .indigo
+                    )
+                    statCard(
+                        title: l10n.t("شبکه‌های Wi-Fi", "Wi-Fi Networks"),
+                        value: "\(uniqueWiFiCount)",
+                        icon: "wifi",
+                        color: .teal
+                    )
+                    statCard(
+                        title: l10n.t("تعداد کیل سوییچ", "Kill Switches"),
+                        value: "\(triggeredCount)",
+                        icon: "exclamationmark.shield.fill",
+                        color: .red
+                    )
+                }
 
-            // Search, Filter & Export Toolbar
-            HStack(spacing: 10) {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundColor(.secondary)
-                    TextField(l10n.t("جستجو در IP، Wi-Fi، ISP...", "Search IP, Wi-Fi, ISP..."), text: $ui.searchText)
-                        .textFieldStyle(.plain)
-                    if !ui.searchText.isEmpty {
-                        Button {
-                            ui.searchText = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundColor(.secondary)
+                // Search, Filter & Export Toolbar
+                HStack(spacing: 10) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass")
+                            .foregroundColor(.secondary)
+                        TextField(l10n.t("جستجو در IP، Wi-Fi، ISP...", "Search IP, Wi-Fi, ISP..."), text: $ui.searchText)
+                            .textFieldStyle(.plain)
+                        if !ui.searchText.isEmpty {
+                            Button {
+                                ui.searchText = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundColor(.secondary)
+                            }
+                            .buttonStyle(.borderless)
                         }
-                        .buttonStyle(.borderless)
                     }
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(Color(nsColor: .controlBackgroundColor))
-                .cornerRadius(8)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color(nsColor: .controlBackgroundColor))
+                    .cornerRadius(8)
 
-                Picker("", selection: $ui.selectedFilter) {
-                    ForEach(ArchiveFilter.allCases) { filter in
-                        Text(filter.title(lang: coordinator.settings.language)).tag(filter)
+                    Picker("", selection: $ui.selectedFilter) {
+                        ForEach(ArchiveFilter.allCases) { filter in
+                            Text(filter.title(lang: coordinator.settings.language)).tag(filter)
+                        }
                     }
-                }
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 330)
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 330)
 
-                Menu {
-                    Button {
-                        coordinator.exportArchiveCSV()
+                    Menu {
+                        Button {
+                            coordinator.exportArchiveCSV()
+                        } label: {
+                            Label(l10n.t("خروجی CSV", "Export CSV"), systemImage: "tablecells")
+                        }
+                        Button {
+                            coordinator.exportArchiveJSON()
+                        } label: {
+                            Label(l10n.t("خروجی JSON", "Export JSON"), systemImage: "doc.text")
+                        }
+                        Divider()
+                        Button(role: .destructive) {
+                            ui.showClearConfirm = true
+                        } label: {
+                            Label(l10n.t("پاک کردن کل آرشیو", "Clear All Archive"), systemImage: "trash")
+                        }
                     } label: {
-                        Label(l10n.t("خروجی CSV", "Export CSV"), systemImage: "tablecells")
+                        Label(l10n.t("خروجی / مدیریت", "Export"), systemImage: "square.and.arrow.up")
                     }
-                    Button {
-                        coordinator.exportArchiveJSON()
-                    } label: {
-                        Label(l10n.t("خروجی JSON", "Export JSON"), systemImage: "doc.text")
-                    }
-                    Divider()
-                    Button(role: .destructive) {
-                        ui.showClearConfirm = true
-                    } label: {
-                        Label(l10n.t("پاک کردن کل آرشیو", "Clear All Archive"), systemImage: "trash")
-                    }
-                } label: {
-                    Label(l10n.t("خروجی / مدیریت", "Export"), systemImage: "square.and.arrow.up")
+                    .menuStyle(.borderedButton)
+                    .fixedSize()
                 }
-                .menuStyle(.borderedButton)
-                .fixedSize()
-            }
 
-            // Archive List
-            if filteredEntries.isEmpty {
-                VStack(spacing: 10) {
-                    Spacer()
-                    Image(systemName: "tray")
-                        .font(.system(size: 38))
-                        .foregroundColor(.secondary)
-                    Text(l10n.t("هنوز رکوردی در آرشیو نیست", "No archive records found"))
-                        .font(.headline)
-                        .foregroundColor(.secondary)
-                    Spacer()
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ScrollView {
+                // Archive List
+                if filteredEntries.isEmpty {
+                    VStack(spacing: 10) {
+                        Image(systemName: "tray")
+                            .font(.system(size: 38))
+                            .foregroundColor(.secondary)
+                        Text(l10n.t("هنوز رکوردی در آرشیو نیست", "No archive records found"))
+                            .font(.headline)
+                            .foregroundColor(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 260)
+                } else {
                     LazyVStack(spacing: 8) {
                         ForEach(filteredEntries) { entry in
                             archiveRow(entry)
@@ -180,8 +178,8 @@ struct ArchiveView: View {
                     .padding(.vertical, 2)
                 }
             }
+            .padding(18)
         }
-        .padding(18)
         .alert(
             l10n.t("پاک کردن آرشیو IP؟", "Clear IP Archive?"),
             isPresented: $ui.showClearConfirm

@@ -965,19 +965,59 @@ final class ServiceBlockerController: ObservableObject {
         }
 
         let hasPFRules = !activeBlockedCIDRs.filter({ HostsBlockerHelper.isValidIPOrCIDR($0) }).isEmpty || antiTunnelLockdownActive
-        var commands: [String] = []
-        if hasPFRules {
-            commands.append("/sbin/pfctl -e 2>/dev/null || true")
-            commands.append("/sbin/pfctl -a \(Self.pfAnchor) -f \(Self.pfFile)")
-        } else {
-            commands.append("/sbin/pfctl -a \(Self.pfAnchor) -F all 2>/dev/null || true")
-        }
-        commands.append("/bin/cp \(HostsBlockerHelper.tempHostsFilePath) \(HostsBlockerHelper.hostsFilePath)")
-        commands.append("/usr/bin/dscacheutil -flushcache 2>/dev/null || true")
-        commands.append("/usr/bin/killall -HUP mDNSResponder 2>/dev/null || true")
 
-        let res = await ThreatScannerService.runPrivileged(commands.joined(separator: "; "))
-        if res.exitCode == 0 {
+        // Try passwordless sudo first to avoid repeated admin prompts
+        var sudoOK = false
+        let pfSudoRes: (stdout: String, stderr: String, exitCode: Int32)
+        if hasPFRules {
+            pfSudoRes = await ThreatScannerService.runCommand(
+                "/usr/bin/sudo",
+                arguments: ["-n", "/sbin/pfctl", "-a", Self.pfAnchor, "-f", Self.pfFile]
+            )
+            if pfSudoRes.exitCode == 0 {
+                _ = await ThreatScannerService.runCommand("/usr/bin/sudo", arguments: ["-n", "/sbin/pfctl", "-e"])
+            }
+        } else {
+            pfSudoRes = await ThreatScannerService.runCommand(
+                "/usr/bin/sudo",
+                arguments: ["-n", "/sbin/pfctl", "-a", Self.pfAnchor, "-F", "all"]
+            )
+        }
+        if pfSudoRes.exitCode == 0 {
+            let cpRes = await ThreatScannerService.runCommand(
+                "/usr/bin/sudo",
+                arguments: ["-n", "/bin/cp", HostsBlockerHelper.tempHostsFilePath, HostsBlockerHelper.hostsFilePath]
+            )
+            if cpRes.exitCode == 0 {
+                _ = await ThreatScannerService.runCommand("/usr/bin/dscacheutil", arguments: ["-flushcache"])
+                _ = await ThreatScannerService.runCommand("/usr/bin/sudo", arguments: ["-n", "/usr/bin/killall", "-HUP", "mDNSResponder"])
+                sudoOK = true
+            }
+        }
+
+        let succeeded: Bool
+        let errorText: String
+        if sudoOK {
+            succeeded = true
+            errorText = ""
+        } else {
+            var commands: [String] = []
+            if hasPFRules {
+                commands.append("/sbin/pfctl -e 2>/dev/null || true")
+                commands.append("/sbin/pfctl -a \(Self.pfAnchor) -f \(Self.pfFile)")
+            } else {
+                commands.append("/sbin/pfctl -a \(Self.pfAnchor) -F all 2>/dev/null || true")
+            }
+            commands.append("/bin/cp \(HostsBlockerHelper.tempHostsFilePath) \(HostsBlockerHelper.hostsFilePath)")
+            commands.append("/usr/bin/dscacheutil -flushcache 2>/dev/null || true")
+            commands.append("/usr/bin/killall -HUP mDNSResponder 2>/dev/null || true")
+
+            let res = await ThreatScannerService.runPrivileged(commands.joined(separator: "; "))
+            succeeded = res.exitCode == 0
+            errorText = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        if succeeded {
             hasPendingChanges = false
             let dCount = HostsBlockerHelper.expandedDomains(from: activeBlockedDomains).count
             let cCount = activeBlockedCIDRs.count
@@ -986,10 +1026,9 @@ final class ServiceBlockerController: ObservableObject {
                 "Applied: \(dCount) host entries & \(cCount) IP/CIDR rules in pf."
             )
         } else {
-            let err = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-            lastStatusMessage = err.isEmpty
+            lastStatusMessage = errorText.isEmpty
                 ? l10n.t("تأیید دسترسی ادمین لغو شد.", "Administrator authorization cancelled.")
-                : err
+                : errorText
         }
     }
 
@@ -997,14 +1036,45 @@ final class ServiceBlockerController: ObservableObject {
         isApplying = true
         defer { isApplying = false }
 
-        var commands = ["/sbin/pfctl -a \(Self.pfAnchor) -F all 2>/dev/null || true"]
-        if (try? HostsBlockerHelper.prepareTempHostsFile(blockedDomains: [])) != nil {
-            commands.append("/bin/cp \(HostsBlockerHelper.tempHostsFilePath) \(HostsBlockerHelper.hostsFilePath)")
-            commands.append("/usr/bin/dscacheutil -flushcache 2>/dev/null || true")
-            commands.append("/usr/bin/killall -HUP mDNSResponder 2>/dev/null || true")
+        let preparedHosts = (try? HostsBlockerHelper.prepareTempHostsFile(blockedDomains: [])) != nil
+
+        // Try passwordless sudo first
+        var sudoOK = false
+        let flushRes = await ThreatScannerService.runCommand(
+            "/usr/bin/sudo",
+            arguments: ["-n", "/sbin/pfctl", "-a", Self.pfAnchor, "-F", "all"]
+        )
+        if flushRes.exitCode == 0 {
+            if preparedHosts {
+                let cpRes = await ThreatScannerService.runCommand(
+                    "/usr/bin/sudo",
+                    arguments: ["-n", "/bin/cp", HostsBlockerHelper.tempHostsFilePath, HostsBlockerHelper.hostsFilePath]
+                )
+                if cpRes.exitCode == 0 {
+                    _ = await ThreatScannerService.runCommand("/usr/bin/dscacheutil", arguments: ["-flushcache"])
+                    _ = await ThreatScannerService.runCommand("/usr/bin/sudo", arguments: ["-n", "/usr/bin/killall", "-HUP", "mDNSResponder"])
+                    sudoOK = true
+                }
+            } else {
+                sudoOK = true
+            }
         }
-        let res = await ThreatScannerService.runPrivileged(commands.joined(separator: "; "))
-        if res.exitCode == 0 {
+
+        let succeeded: Bool
+        if sudoOK {
+            succeeded = true
+        } else {
+            var commands = ["/sbin/pfctl -a \(Self.pfAnchor) -F all 2>/dev/null || true"]
+            if preparedHosts {
+                commands.append("/bin/cp \(HostsBlockerHelper.tempHostsFilePath) \(HostsBlockerHelper.hostsFilePath)")
+                commands.append("/usr/bin/dscacheutil -flushcache 2>/dev/null || true")
+                commands.append("/usr/bin/killall -HUP mDNSResponder 2>/dev/null || true")
+            }
+            let res = await ThreatScannerService.runPrivileged(commands.joined(separator: "; "))
+            succeeded = res.exitCode == 0
+        }
+
+        if succeeded {
             strictVPNOnlyGuard = false
             blockSelfTunnelingProtocols = false
             blockDoHAndDoT = false

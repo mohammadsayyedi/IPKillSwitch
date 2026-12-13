@@ -23,10 +23,12 @@ final class KillSwitchEngine {
 
     func installPasswordlessFirewallRule() -> (success: Bool, message: String) {
         let user = NSUserName()
+        let tmpSudoers = "/tmp/ipkillswitch.sudoers.tmp"
         let cmd = """
-        echo '\(user) ALL=(root) NOPASSWD: /sbin/pfctl, /usr/bin/killall -HUP mDNSResponder' > \(sudoersFilePath) && \
-        chmod 440 \(sudoersFilePath) && \
-        /usr/sbin/visudo -cf \(sudoersFilePath)
+        echo '\(user) ALL=(root) NOPASSWD: /sbin/pfctl, /usr/bin/killall -HUP mDNSResponder, /bin/cp /tmp/ipkillswitch.hosts.tmp /etc/hosts' > \(tmpSudoers) && \
+        chmod 440 \(tmpSudoers) && \
+        /usr/sbin/visudo -cf \(tmpSudoers) && \
+        mv \(tmpSudoers) \(sudoersFilePath)
         """
         let res = runWithAdminPrivileges(cmd)
         if res.exitCode == 0 {

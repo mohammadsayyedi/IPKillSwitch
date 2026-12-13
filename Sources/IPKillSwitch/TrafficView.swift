@@ -71,137 +71,135 @@ struct TrafficView: View {
     }
 
     var body: some View {
-        VStack(spacing: 14) {
-            // Top Summary Cards (Total, Chrome, Telegram, Runners)
-            HStack(spacing: 10) {
-                summaryCard(
-                    title: l10n.t("کل ترافیک", "Total Traffic"),
-                    icon: "arrow.up.arrow.down.circle.fill",
-                    color: .blue,
-                    downTotal: TrafficMonitor.formatBytes(traffic.totalBytesIn),
-                    upTotal: TrafficMonitor.formatBytes(traffic.totalBytesOut),
-                    subtitle: "↓ \(TrafficMonitor.formatRate(traffic.totalRateIn))  ↑ \(TrafficMonitor.formatRate(traffic.totalRateOut))"
-                )
-                summaryCard(
-                    title: "Google Chrome",
-                    icon: "globe",
-                    color: .green,
-                    downTotal: TrafficMonitor.formatBytes(traffic.chromeBytesIn),
-                    upTotal: TrafficMonitor.formatBytes(traffic.chromeBytesOut),
-                    subtitle: l10n.t("کل مصرف کروم", "Chrome total")
-                )
-                summaryCard(
-                    title: "Telegram",
-                    icon: "paperplane.fill",
-                    color: .cyan,
-                    downTotal: TrafficMonitor.formatBytes(traffic.telegramBytesIn),
-                    upTotal: TrafficMonitor.formatBytes(traffic.telegramBytesOut),
-                    subtitle: l10n.t("کل مصرف تلگرام", "Telegram total")
-                )
-                summaryCard(
-                    title: l10n.t("رانرها و Dev", "Runners & Dev"),
-                    icon: "terminal.fill",
-                    color: .orange,
-                    downTotal: TrafficMonitor.formatBytes(traffic.runnersBytesIn),
-                    upTotal: TrafficMonitor.formatBytes(traffic.runnersBytesOut),
-                    subtitle: "node, bun, docker, python..."
-                )
-            }
+        ScrollView {
+            LazyVStack(spacing: 14) {
+                // Top Summary Cards (Total, Chrome, Telegram, Runners)
+                HStack(spacing: 10) {
+                    summaryCard(
+                        title: l10n.t("کل ترافیک", "Total Traffic"),
+                        icon: "arrow.up.arrow.down.circle.fill",
+                        color: .blue,
+                        downTotal: TrafficMonitor.formatBytes(traffic.totalBytesIn),
+                        upTotal: TrafficMonitor.formatBytes(traffic.totalBytesOut),
+                        subtitle: "↓ \(TrafficMonitor.formatRate(traffic.totalRateIn))  ↑ \(TrafficMonitor.formatRate(traffic.totalRateOut))"
+                    )
+                    summaryCard(
+                        title: "Google Chrome",
+                        icon: "globe",
+                        color: .green,
+                        downTotal: TrafficMonitor.formatBytes(traffic.chromeBytesIn),
+                        upTotal: TrafficMonitor.formatBytes(traffic.chromeBytesOut),
+                        subtitle: l10n.t("کل مصرف کروم", "Chrome total")
+                    )
+                    summaryCard(
+                        title: "Telegram",
+                        icon: "paperplane.fill",
+                        color: .cyan,
+                        downTotal: TrafficMonitor.formatBytes(traffic.telegramBytesIn),
+                        upTotal: TrafficMonitor.formatBytes(traffic.telegramBytesOut),
+                        subtitle: l10n.t("کل مصرف تلگرام", "Telegram total")
+                    )
+                    summaryCard(
+                        title: l10n.t("رانرها و Dev", "Runners & Dev"),
+                        icon: "terminal.fill",
+                        color: .orange,
+                        downTotal: TrafficMonitor.formatBytes(traffic.runnersBytesIn),
+                        upTotal: TrafficMonitor.formatBytes(traffic.runnersBytesOut),
+                        subtitle: "node, bun, docker, python..."
+                    )
+                }
 
-            // Live Upload / Download Speed & Ping Stability Sparklines side-by-side
-            HStack(spacing: 10) {
-                SpeedTrendChartCard(
-                    samples: coordinator.speedHistory,
-                    currentDown: traffic.totalRateIn,
-                    currentUp: traffic.totalRateOut,
-                    l10n: l10n
-                )
+                // Live Upload / Download Speed & Ping Stability Sparklines side-by-side
+                HStack(spacing: 10) {
+                    SpeedTrendChartCard(
+                        samples: coordinator.speedHistory,
+                        currentDown: traffic.totalRateIn,
+                        currentUp: traffic.totalRateOut,
+                        l10n: l10n
+                    )
 
-                PingStabilityChartCard(
-                    samples: coordinator.pingStabilityHistory,
-                    stats: coordinator.pingStabilityStats,
-                    selectedHost: $coordinator.settings.pingStabilityHost,
-                    isPaused: coordinator.firewallCurrentlyBlocked || coordinator.wifiCurrentlyTurnedOff,
-                    onReset: { coordinator.resetPingStabilityStats() },
-                    l10n: l10n
-                )
-            }
+                    PingStabilityChartCard(
+                        samples: coordinator.pingStabilityHistory,
+                        stats: coordinator.pingStabilityStats,
+                        selectedHost: $coordinator.settings.pingStabilityHost,
+                        isPaused: coordinator.firewallCurrentlyBlocked || coordinator.wifiCurrentlyTurnedOff,
+                        onReset: { coordinator.resetPingStabilityStats() },
+                        l10n: l10n
+                    )
+                }
 
-            // Search, Category Filter & Sort Toolbar
-            HStack(spacing: 10) {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundColor(.secondary)
-                    TextField(l10n.t("جستجو برنامه یا رانر (Chrome, node, bun...)", "Search app or runner (Chrome, node, bun...)"), text: $ui.searchText)
-                        .textFieldStyle(.plain)
-                    if !ui.searchText.isEmpty {
-                        Button {
-                            ui.searchText = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundColor(.secondary)
+                // Search, Category Filter & Sort Toolbar
+                HStack(spacing: 10) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass")
+                            .foregroundColor(.secondary)
+                        TextField(l10n.t("جستجو برنامه یا رانر (Chrome, node, bun...)", "Search app or runner (Chrome, node, bun...)"), text: $ui.searchText)
+                            .textFieldStyle(.plain)
+                        if !ui.searchText.isEmpty {
+                            Button {
+                                ui.searchText = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundColor(.secondary)
+                            }
+                            .buttonStyle(.borderless)
                         }
-                        .buttonStyle(.borderless)
                     }
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(Color(nsColor: .controlBackgroundColor))
-                .cornerRadius(8)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color(nsColor: .controlBackgroundColor))
+                    .cornerRadius(8)
 
-                Picker("", selection: $ui.selectedCategory) {
-                    ForEach(TrafficCategory.allCases) { cat in
-                        Text(cat.title(lang: coordinator.settings.language)).tag(cat)
+                    Picker("", selection: $ui.selectedCategory) {
+                        ForEach(TrafficCategory.allCases) { cat in
+                            Text(cat.title(lang: coordinator.settings.language)).tag(cat)
+                        }
                     }
-                }
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 360)
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 360)
 
-                Picker("", selection: $ui.sortMode) {
-                    ForEach(TrafficSortMode.allCases) { mode in
-                        Text(mode.title(lang: coordinator.settings.language)).tag(mode)
+                    Picker("", selection: $ui.sortMode) {
+                        ForEach(TrafficSortMode.allCases) { mode in
+                            Text(mode.title(lang: coordinator.settings.language)).tag(mode)
+                        }
                     }
-                }
-                .pickerStyle(.menu)
-                .frame(width: 120)
+                    .pickerStyle(.menu)
+                    .frame(width: 120)
 
-                Button {
-                    coordinator.resetTrafficCounters()
-                } label: {
-                    Label(l10n.t("صفر کردن", "Reset"), systemImage: "arrow.counterclockwise")
+                    Button {
+                        coordinator.resetTrafficCounters()
+                    } label: {
+                        Label(l10n.t("صفر کردن", "Reset"), systemImage: "arrow.counterclockwise")
+                    }
+                    .buttonStyle(.bordered)
+                    .help(l10n.t("صفر کردن شمارنده حجم این نشست", "Reset session traffic counters"))
                 }
-                .buttonStyle(.bordered)
-                .help(l10n.t("صفر کردن شمارنده حجم این نشست", "Reset session traffic counters"))
-            }
 
-            // Error or Process List
-            if let err = traffic.errorMessage, !err.isEmpty {
-                HStack {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundColor(.orange)
-                    Text(err)
-                        .font(.caption)
-                    Spacer()
+                // Error or Process List
+                if let err = traffic.errorMessage, !err.isEmpty {
+                    HStack {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundColor(.orange)
+                        Text(err)
+                            .font(.caption)
+                        Spacer()
+                    }
+                    .padding(10)
+                    .background(Color.orange.opacity(0.14))
+                    .cornerRadius(8)
                 }
-                .padding(10)
-                .background(Color.orange.opacity(0.14))
-                .cornerRadius(8)
-            }
 
-            if filteredItems.isEmpty {
-                VStack(spacing: 8) {
-                    Spacer()
-                    Image(systemName: "waveform.path.ecg")
-                        .font(.system(size: 34))
-                        .foregroundColor(.secondary)
-                    Text(l10n.t("در حال جمع‌آوری ترافیک برنامه‌ها...", "Collecting per-app network traffic..."))
-                        .font(.headline)
-                        .foregroundColor(.secondary)
-                    Spacer()
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ScrollView {
+                if filteredItems.isEmpty {
+                    VStack(spacing: 8) {
+                        Image(systemName: "waveform.path.ecg")
+                            .font(.system(size: 34))
+                            .foregroundColor(.secondary)
+                        Text(l10n.t("در حال جمع‌آوری ترافیک برنامه‌ها...", "Collecting per-app network traffic..."))
+                            .font(.headline)
+                            .foregroundColor(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 220)
+                } else {
                     LazyVStack(spacing: 7) {
                         ForEach(filteredItems) { item in
                             trafficRow(item)
@@ -210,8 +208,8 @@ struct TrafficView: View {
                     .padding(.vertical, 2)
                 }
             }
+            .padding(18)
         }
-        .padding(18)
     }
 
     @ViewBuilder

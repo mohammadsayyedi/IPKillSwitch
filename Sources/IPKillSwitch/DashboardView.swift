@@ -25,83 +25,106 @@ struct DashboardView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Top Navigation Bar
-            HStack(spacing: 14) {
-                HStack(spacing: 8) {
-                    Image(systemName: statusIcon)
-                        .font(.system(size: 20, weight: .bold))
-                        .foregroundColor(statusColor)
-                    Text("IP Kill Switch")
-                        .font(.title3.bold())
-                    Text("v\(AppInfo.version)")
-                        .font(.caption2.monospaced().weight(.semibold))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.secondary.opacity(0.16))
-                        .foregroundColor(.secondary)
-                        .cornerRadius(5)
+            // Top Header Bar
+            VStack(spacing: 10) {
+                HStack(spacing: 12) {
+                    HStack(spacing: 8) {
+                        Image(systemName: statusIcon)
+                            .font(.system(size: 19, weight: .bold))
+                            .foregroundColor(statusColor)
+                        Text("IP Kill Switch")
+                            .font(.title3.bold())
+                        Text("v\(AppInfo.version)")
+                            .font(.caption2.monospaced().weight(.semibold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.secondary.opacity(0.14))
+                            .foregroundColor(.secondary)
+                            .cornerRadius(5)
 
-                    if case .updateAvailable(let info) = coordinator.updateState {
-                        Button {
-                            ui.selectedTab = .settings
-                        } label: {
-                            Label("v\(info.version)", systemImage: "arrow.down.circle.fill")
-                                .font(.caption2.monospaced().weight(.semibold))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Color.green.opacity(0.18))
-                                .foregroundColor(.green)
-                                .cornerRadius(5)
+                        // Compact Live Status Pill
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(statusColor)
+                                .frame(width: 7, height: 7)
+                            Text(statusTitle)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundColor(statusColor)
                         }
-                        .buttonStyle(.plain)
-                        .help(l10n.t("نسخه جدید آماده است! برای مشاهده کلیک کنید", "New update available! Click to view"))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(statusColor.opacity(0.12))
+                        .clipShape(Capsule())
+
+                        if case .updateAvailable(let info) = coordinator.updateState {
+                            Button {
+                                ui.selectedTab = .settings
+                            } label: {
+                                Label(l10n.t("نسخه v\(info.version) آماده است", "v\(info.version) Available"), systemImage: "arrow.down.circle.fill")
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(Color.green.opacity(0.16))
+                                    .foregroundColor(.green)
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .help(l10n.t("نسخه جدید آماده است! برای دانلود و نصب کلیک کنید", "New update available! Click to download and install"))
+                        }
                     }
-                }
 
-                Spacer()
+                    Spacer()
 
-                Picker("", selection: $ui.selectedTab) {
-                    Label(l10n.t("وضعیت", "Status"), systemImage: "shield.lefthalf.filled")
-                        .tag(DashboardTab.overview)
-                    Label(l10n.t("AI و ضد تونل", "AI & Anti-Tunnel"), systemImage: "cpu.fill")
-                        .tag(DashboardTab.blocker)
-                    Label(l10n.t("تهدیدها و بات", "Threats & Bots"), systemImage: "exclamationmark.shield.fill")
-                        .tag(DashboardTab.threats)
-                    Label(l10n.t("DNS و سایت‌ها", "DNS & Sites"), systemImage: "antenna.radiowaves.left.and.right")
-                        .tag(DashboardTab.sites)
-                    Label(l10n.t("ترافیک", "Traffic"), systemImage: "chart.xyaxis.line")
-                        .tag(DashboardTab.traffic)
-                    Label(l10n.t("سیستم و روزانه", "System & Daily"), systemImage: "gauge.with.dots.needle.67percent")
-                        .tag(DashboardTab.system)
-                    Label(l10n.t("آرشیو IP", "IP Archive"), systemImage: "clock.arrow.circlepath")
-                        .tag(DashboardTab.archive)
-                    Label(l10n.t("تنظیمات", "Settings"), systemImage: "slider.horizontal.3")
-                        .tag(DashboardTab.settings)
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 760)
-
-                Spacer()
-
-                Picker("", selection: $coordinator.settings.language) {
-                    ForEach(AppLanguage.allCases) { lang in
-                        Text(lang.displayName).tag(lang)
+                    Picker("", selection: $coordinator.settings.language) {
+                        ForEach(AppLanguage.allCases) { lang in
+                            Text(lang.displayName).tag(lang)
+                        }
                     }
-                }
-                .pickerStyle(.menu)
-                .frame(width: 90)
+                    .pickerStyle(.menu)
+                    .frame(width: 92)
 
-                Button {
-                    coordinator.manualRefresh()
-                } label: {
-                    Image(systemName: "arrow.clockwise")
+                    Button {
+                        coordinator.manualRefresh()
+                    } label: {
+                        Label(l10n.t("بروزرسانی", "Refresh"), systemImage: "arrow.clockwise")
+                            .font(.caption.weight(.medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(coordinator.isCheckingNow)
+                    .help(l10n.t("بروزرسانی الان", "Refresh now"))
                 }
-                .buttonStyle(.bordered)
-                .disabled(coordinator.isCheckingNow)
-                .help(l10n.t("بروزرسانی الان", "Refresh now"))
+
+                // Clean Pill Navigation Tab Bar
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        navTabButton(.overview, title: l10n.t("وضعیت", "Status"), icon: "shield.lefthalf.filled")
+                        navTabButton(.blocker, title: l10n.t("AI و ضد تونل", "AI & Anti-Tunnel"), icon: "cpu.fill")
+                        navTabButton(
+                            .threats,
+                            title: l10n.t("تهدیدها و بات", "Threats & Bots"),
+                            icon: "exclamationmark.shield.fill",
+                            badgeCount: coordinator.threatMonitor.totalThreatCount,
+                            badgeColor: coordinator.threatMonitor.criticalCount > 0 ? .red : .orange
+                        )
+                        navTabButton(.sites, title: l10n.t("DNS و سایت‌ها", "DNS & Sites"), icon: "antenna.radiowaves.left.and.right")
+                        navTabButton(.traffic, title: l10n.t("ترافیک", "Traffic"), icon: "chart.xyaxis.line")
+                        navTabButton(.system, title: l10n.t("سیستم و روزانه", "System & Daily"), icon: "gauge.with.dots.needle.67percent")
+                        navTabButton(.archive, title: l10n.t("آرشیو IP", "IP Archive"), icon: "clock.arrow.circlepath")
+                        navTabButton(.settings, title: l10n.t("تنظیمات", "Settings"), icon: "slider.horizontal.3")
+                    }
+                    .padding(3)
+                    .background(Color(nsColor: .controlBackgroundColor).opacity(0.85))
+                    .cornerRadius(10)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10)
+                            .stroke(Color.primary.opacity(0.06), lineWidth: 1)
+                    )
+                }
             }
             .padding(.horizontal, 18)
-            .padding(.vertical, 12)
+            .padding(.top, 12)
+            .padding(.bottom, 10)
             .background(Color(nsColor: .windowBackgroundColor))
 
             Divider()
@@ -700,5 +723,47 @@ struct DashboardView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(color.opacity(0.08))
         .cornerRadius(8)
+    }
+
+    @ViewBuilder
+    private func navTabButton(
+        _ tab: DashboardTab,
+        title: String,
+        icon: String,
+        badgeCount: Int = 0,
+        badgeColor: Color = .orange
+    ) -> some View {
+        let isSelected = ui.selectedTab == tab
+        Button {
+            withAnimation(.easeInOut(duration: 0.14)) {
+                ui.selectedTab = tab
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                Text(title)
+                    .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
+                    .lineLimit(1)
+                if badgeCount > 0 {
+                    Text("\(badgeCount)")
+                        .font(.system(size: 10, weight: .bold).monospacedDigit())
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(isSelected ? Color.white.opacity(0.24) : badgeColor.opacity(0.2))
+                        .foregroundColor(isSelected ? .white : badgeColor)
+                        .clipShape(Capsule())
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .foregroundColor(isSelected ? .white : .primary)
+            .background(
+                RoundedRectangle(cornerRadius: 7)
+                    .fill(isSelected ? Color.accentColor : Color.clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }

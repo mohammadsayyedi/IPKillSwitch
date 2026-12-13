@@ -998,6 +998,13 @@ final class ThreatMonitorController: ObservableObject {
     private func applyThreatBlocklistToPF() async -> Bool {
         let valid = blockedIPs.filter { ThreatScannerService.isValidIP($0) }.sorted()
         if valid.isEmpty {
+            let sudoRes = await ThreatScannerService.runCommand(
+                "/usr/bin/sudo",
+                arguments: ["-n", "/sbin/pfctl", "-a", Self.pfAnchor, "-F", "all"]
+            )
+            if sudoRes.exitCode == 0 {
+                return true
+            }
             let res = await ThreatScannerService.runPrivileged("/sbin/pfctl -a \(Self.pfAnchor) -F all 2>/dev/null || true")
             return res.exitCode == 0
         }
@@ -1012,6 +1019,17 @@ final class ThreatMonitorController: ObservableObject {
         } catch {
             return false
         }
+
+        // Try passwordless sudo first to avoid repeated admin prompts
+        let sudoLoad = await ThreatScannerService.runCommand(
+            "/usr/bin/sudo",
+            arguments: ["-n", "/sbin/pfctl", "-a", Self.pfAnchor, "-f", Self.pfFile]
+        )
+        if sudoLoad.exitCode == 0 {
+            _ = await ThreatScannerService.runCommand("/usr/bin/sudo", arguments: ["-n", "/sbin/pfctl", "-e"])
+            return true
+        }
+
         let cmd = "/sbin/pfctl -e 2>/dev/null || true; /sbin/pfctl -a \(Self.pfAnchor) -f \(Self.pfFile)"
         let res = await ThreatScannerService.runPrivileged(cmd)
         return res.exitCode == 0
