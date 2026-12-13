@@ -65,6 +65,8 @@ struct MainView: View {
         } detail: {
             Group {
                 switch appState.selectedTab {
+                case .activityMap:
+                    ActivityMapView()
                 case .killSwitch:
                     KillSwitchView()
                 case .threatMonitor:
@@ -78,6 +80,6 @@ struct MainView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .navigationTitle(appState.selectedTab.rawValue)
         }
-        .frame(minWidth: 960, minHeight: 620)
+        .frame(minWidth: 1060, minHeight: 660)
     }
 }

@@ -5,7 +5,13 @@ import AppKit
 @MainActor
 final class AppState: ObservableObject {
     // Navigation
-    @Published var selectedTab: AppTab = .killSwitch
+    @Published var selectedTab: AppTab = .activityMap
+    @Published var requestedActivityPID: Int32? = nil
+
+    func inspectInActivityMap(pid: Int32) {
+        requestedActivityPID = pid
+        selectedTab = .activityMap
+    }
 
     // Kill Switch & Network State
     @Published var killSwitchActive: Bool = false

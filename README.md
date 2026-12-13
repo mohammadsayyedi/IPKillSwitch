@@ -4,7 +4,16 @@ A native macOS SwiftUI **Network Kill Switch** and **Outbound Threat / Trojan & 
 
 ## Features
 
-1. **Kill Switch & Network Guard (`Kill Switch` tab)**
+1. **Activity Map & Live Process Trace (`Activity Map` tab)**
+   - Real-time **Trace-style interactive node-link diagram** showing exactly what any running macOS application or process is doing **both inside your system and on the internet**.
+   - **Processes Sidebar**: live searchable list of running apps and processes with native macOS app icons, PIDs, active connection badges, and live activity sparklines.
+   - **Interactive Activity Map Canvas**: animated curved Bézier connections from the selected process to:
+     - **Internet / Network** endpoints (`TCP transfer`, `UDP transfer`, `Listen`, resolved hostnames, Firewall blocked/suspicious alerts)
+     - **Local System** targets (`Read`, `Write`, `Read/Write` files, Unix IPC sockets, OS pipes, and spawned **Child Processes**)
+   - **Scope & Category Filtering**: switch between `All`, `Internet`, and `System` views, or filter the **Event Log** by `All`, `Firewall`, `Network`, `DNS`, `Files`, `System`, and `Process`.
+   - **Instant Actions & Export**: click any diagram node or log row to inspect full details, **Block IP**, **Reveal in Finder**, **Kill Process**, pause live capture, or export the trace log (`.tsv`).
+
+2. **Kill Switch & Network Guard (`Kill Switch` tab)**
    - Live Public IP, Geolocation, and ISP monitoring.
    - Automatic VPN interface detection (`utun*`, `ipsec*`, `ppp*`, `wg*`).
    - One-click **Activate Kill Switch** / **Restore Network** powered by macOS Packet Filter (`pfctl`) using an isolated anchor (`com.ipkillswitch`).

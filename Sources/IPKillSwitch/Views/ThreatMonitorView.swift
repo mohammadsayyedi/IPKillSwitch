@@ -203,6 +203,9 @@ struct ThreatMonitorView: View {
                         },
                         onRevealInFinder: {
                             appState.revealInFinder(path: conn.executablePath)
+                        },
+                        onInspectActivityMap: {
+                            appState.inspectInActivityMap(pid: conn.pid)
                         }
                     )
                     .frame(minWidth: 300, idealWidth: 340, maxWidth: 420)
@@ -365,6 +368,7 @@ private struct ConnectionInspectorView: View {
     let onKillProcess: () -> Void
     let onTrustProcess: () -> Void
     let onRevealInFinder: () -> Void
+    let onInspectActivityMap: () -> Void
 
     var body: some View {
         ScrollView {
@@ -423,6 +427,13 @@ private struct ConnectionInspectorView: View {
                         }
                         .buttonStyle(.bordered)
                     }
+
+                    Button(action: onInspectActivityMap) {
+                        Label("Inspect Activity Map (System & Internet)", systemImage: "point.3.connected.trianglepath.dotted")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.cyan)
                 }
 
                 Divider()

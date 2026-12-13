@@ -177,6 +177,7 @@ struct SecurityLogEntry: Identifiable, Codable {
 }
 
 enum AppTab: String, CaseIterable, Identifiable {
+    case activityMap = "Activity Map"
     case killSwitch = "Kill Switch"
     case threatMonitor = "Threat Monitor"
     case rules = "Rules & Blocklist"
@@ -186,6 +187,7 @@ enum AppTab: String, CaseIterable, Identifiable {
 
     var icon: String {
         switch self {
+        case .activityMap: return "point.3.connected.trianglepath.dotted"
         case .killSwitch: return "shield.lefthalf.filled"
         case .threatMonitor: return "radar"
         case .rules: return "list.bullet.rectangle.portrait"
