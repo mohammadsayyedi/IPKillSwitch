@@ -15,13 +15,14 @@ struct IPKillSwitchApp: App {
                 .environmentObject(appState)
         }
         .windowStyle(.titleBar)
-        .defaultSize(width: 1080, height: 680)
+        .defaultSize(width: 1080, height: 740)
 
         MenuBarExtra {
             MenuBarView()
                 .environmentObject(appState)
         } label: {
-            Image(systemName: menuBarIconName)
+            MenuBarLabelView(iconName: menuBarIconName)
+                .environmentObject(appState)
         }
         .menuBarExtraStyle(.window)
     }
@@ -33,6 +34,23 @@ struct IPKillSwitchApp: App {
             return "exclamationmark.shield.fill"
         } else {
             return "shield.lefthalf.filled"
+        }
+    }
+}
+
+private struct MenuBarLabelView: View {
+    @EnvironmentObject var appState: AppState
+    let iconName: String
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 30.0)) { context in
+            HStack(spacing: 4) {
+                Image(systemName: iconName)
+                if let text = appState.menuBarSummaryText(at: context.date) {
+                    Text(text)
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                }
+            }
         }
     }
 }

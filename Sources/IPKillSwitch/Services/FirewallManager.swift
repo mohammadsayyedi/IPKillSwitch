@@ -23,13 +23,21 @@ enum FirewallManager {
         killSwitchActive: Bool,
         allowLAN: Bool,
         allowedVPNEndpointIP: String,
-        blockedIPs: Set<String>
+        blockedIPs: Set<String>,
+        blockIPv6: Bool = false
     ) -> String {
         var lines: [String] = [
             "# IPKillSwitch macOS Packet Filter Rules",
             "# Anchor: \(anchorName)",
             "set skip on lo0"
         ]
+
+        if blockIPv6 {
+            lines.append("")
+            lines.append("# IPv6 Leak Protection — Block non-loopback IPv6 traffic")
+            lines.append("block drop out quick inet6 all")
+            lines.append("block drop in quick inet6 all")
+        }
 
         // Always block explicitly blocked malicious IPs first (quick)
         let validBlocked = blockedIPs.filter { isValidIP($0) }.sorted()
@@ -72,13 +80,15 @@ enum FirewallManager {
         killSwitchActive: Bool,
         allowLAN: Bool,
         allowedVPNEndpointIP: String,
-        blockedIPs: Set<String>
+        blockedIPs: Set<String>,
+        blockIPv6: Bool = false
     ) async -> Result<String, Error> {
         let rulesText = generateRules(
             killSwitchActive: killSwitchActive,
             allowLAN: allowLAN,
             allowedVPNEndpointIP: allowedVPNEndpointIP,
-            blockedIPs: blockedIPs
+            blockedIPs: blockedIPs,
+            blockIPv6: blockIPv6
         )
 
         do {
@@ -89,7 +99,7 @@ enum FirewallManager {
 
         // Ensure anchor is loaded into pf and enable pf if needed
         let command: String
-        if !killSwitchActive && blockedIPs.filter({ isValidIP($0) }).isEmpty {
+        if !killSwitchActive && !blockIPv6 && blockedIPs.filter({ isValidIP($0) }).isEmpty {
             command = "/sbin/pfctl -a \(anchorName) -F all 2>/dev/null || true"
         } else {
             command = """
