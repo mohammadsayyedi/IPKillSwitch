@@ -459,6 +459,12 @@ struct DashboardView: View {
                     reputationCard
                 }
 
+                // Iran & Canada Live World Clock, Jalali Calendar, Selectable City Weather & Planner
+                WorldClockWeatherCard(coordinator: coordinator, status: coordinator.worldStatus)
+
+                // Live Exchange Rates (CAD / USD / Toman / BTC), Quick Converter & One-Click DNS Switcher
+                CurrencyAndQuickDNSCard(coordinator: coordinator, status: coordinator.worldStatus)
+
                 // Quick Leak Audit Card (IPv6 / Proxy Consistency / Open Ports)
                 quickLeakAuditCard
 

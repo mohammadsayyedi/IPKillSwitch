@@ -79,6 +79,10 @@ struct IPKillSwitchApp: App {
                     if ip != "—" {
                         Text(ip)
                     }
+                case .iranCanadaTime:
+                    Text(coordinator.worldStatus.menuBarTimeString())
+                case .citiesWeather:
+                    Text(coordinator.worldStatus.menuBarWeatherString())
                 case .flagAndIP:
                     let text = [flag, ip != "—" ? ip : ""]
                         .filter { !$0.isEmpty }

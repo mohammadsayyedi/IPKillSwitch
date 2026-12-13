@@ -56,6 +56,7 @@ final class AppCoordinator: ObservableObject {
     let systemTelemetry = SystemTelemetryController()
     let activityTrace = ActivityTraceController()
     let securityV3 = SecuritySuiteV3Controller()
+    let worldStatus = WorldStatusController()
     @Published var requestedActivityPID: Int32? = nil
 
     var dataFolderPath: String { appSupportURL.path }

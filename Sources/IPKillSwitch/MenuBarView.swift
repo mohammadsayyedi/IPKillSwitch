@@ -99,6 +99,9 @@ struct MenuBarView: View {
             .background(Color(nsColor: .controlBackgroundColor))
             .cornerRadius(10)
 
+            // Iran & Canada Live Time & Weather
+            CompactWorldStatusView(status: coordinator.worldStatus)
+
             // Locked Baseline Info
             if coordinator.protectionState == .armed, let base = coordinator.baselineSnapshot {
                 HStack(spacing: 6) {

@@ -2,11 +2,11 @@ import Foundation
 
 enum AppInfo {
     static var version: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.0.0"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.1.0"
     }
 
     static var build: String {
-        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "17"
+        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "18"
     }
 
     static var fullVersion: String {
@@ -31,6 +31,8 @@ enum MenuBarDisplayStyle: String, Codable, CaseIterable, Identifiable {
     case flagAndIP
     case flagOnly
     case ipOnly
+    case iranCanadaTime
+    case citiesWeather
     case iconOnly
 
     var id: String { rawValue }
@@ -43,6 +45,10 @@ enum MenuBarDisplayStyle: String, Codable, CaseIterable, Identifiable {
         case (.flagOnly, .english): return "Flag Only"
         case (.ipOnly, .persian): return "فقط IP"
         case (.ipOnly, .english): return "IP Only"
+        case (.iranCanadaTime, .persian): return "ساعت ایران / کانادا"
+        case (.iranCanadaTime, .english): return "Iran / Canada Time"
+        case (.citiesWeather, .persian): return "دمای شهرها"
+        case (.citiesWeather, .english): return "Cities Weather"
         case (.iconOnly, .persian): return "فقط آیکون"
         case (.iconOnly, .english): return "Icon Only"
         }
