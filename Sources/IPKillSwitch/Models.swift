@@ -2,7 +2,7 @@ import Foundation
 
 enum AppInfo {
     static var version: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.1.0"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.2.0"
     }
 
     static var build: String {

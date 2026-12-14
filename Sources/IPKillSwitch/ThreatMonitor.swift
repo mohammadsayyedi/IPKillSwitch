@@ -107,6 +107,9 @@ struct ThreatReasonItem: Identifiable, Hashable {
 struct OutboundConnectionRecord: Identifiable, Hashable {
     let id: String
     let pid: Int32
+    let parentPID: Int32
+    let parentProcessName: String
+    let commandLine: String
     let processName: String
     let executablePath: String
     let binarySHA256: String?
@@ -120,6 +123,8 @@ struct OutboundConnectionRecord: Identifiable, Hashable {
     let state: String
     let bytesOut: UInt64
     let bytesIn: UInt64
+    let bytesOutPerSec: Double
+    let bytesInPerSec: Double
     let signatureStatus: ThreatSignatureStatus
     let persistenceEntry: PersistenceEntry?
     let threatScore: Int
@@ -134,6 +139,20 @@ struct OutboundConnectionRecord: Identifiable, Hashable {
 
     var formattedBytesIn: String {
         ByteCountFormatter.string(fromByteCount: Int64(bytesIn), countStyle: .binary)
+    }
+
+    var formattedOutRate: String {
+        Self.formatRate(bytesOutPerSec)
+    }
+
+    var formattedInRate: String {
+        Self.formatRate(bytesInPerSec)
+    }
+
+    static func formatRate(_ bytesPerSec: Double) -> String {
+        if bytesPerSec < 1 { return "0 B/s" }
+        let formatted = ByteCountFormatter.string(fromByteCount: Int64(bytesPerSec), countStyle: .binary)
+        return "\(formatted)/s"
     }
 
     var remoteDisplay: String {
@@ -151,9 +170,29 @@ actor ThreatScannerService {
     private var pathCache: [Int32: String] = [:]
     private var dnsCache: [String: String] = [:]
     private var dnsInFlight: Set<String> = []
-    private var beaconTracker: [String: Int] = [:]
+    private var previousActiveBeaconKeys: Set<String> = []
+    private var beaconCycleCount: [String: Int] = [:]
+    private var previousTrafficByPID: [Int32: (bytesIn: UInt64, bytesOut: UInt64, timestamp: Date)] = [:]
     private let geoIPService = RemoteGeoIPService()
     private let hashService = BinaryHashService()
+
+    private struct PSProcessSnapshot {
+        let pid: Int32
+        let ppid: Int32
+        let commandLine: String
+        let comm: String
+    }
+
+    static let suspiciousCmdPatterns: [(pattern: String, fa: String, en: String)] = [
+        ("/dev/tcp/", "الگوی Reverse Shell با Bash (/dev/tcp)", "Bash TCP reverse shell redirection"),
+        ("base64 -d", "اجرای پیلود رمزگشایی‌شده Base64", "Base64-decoded payload execution"),
+        ("base64 --decode", "اجرای پیلود رمزگشایی‌شده Base64", "Base64-decoded payload execution"),
+        ("nc -e", "الگوی Reverse Shell با Netcat (-e)", "Netcat reverse shell (-e)"),
+        ("mkfifo", "الگوی Named Pipe Reverse Shell", "Named pipe reverse shell pattern"),
+        ("python -c", "اجرای مستقیم اسکریپت تک‌خطی Python", "Inline Python one-liner execution"),
+        ("python3 -c", "اجرای مستقیم اسکریپت تک‌خطی Python3", "Inline Python3 one-liner execution"),
+        ("osascript -e", "اجرای مستقیم دستور AppleScript", "Inline AppleScript execution")
+    ]
 
     static let suspiciousPorts: [Int: (fa: String, en: String)] = [
         4444: ("پورت پیش‌فرض Metasploit / Reverse Shell", "Metasploit / Reverse Shell default port"),
@@ -260,9 +299,28 @@ actor ThreatScannerService {
     ) async -> [OutboundConnectionRecord] {
         async let lsofTask = Self.runCommand("/usr/sbin/lsof", arguments: ["-i", "-n", "-P", "-F", "pcLnPT"], timeout: 5.0)
         async let nettopTask = fetchProcessTraffic()
+        async let psTask = captureProcessTable()
 
         let lsofOutput = await lsofTask.stdout
         let trafficByPID = await nettopTask
+        let psSnapshot = await psTask
+        let now = Date()
+
+        // Calculate real-time bytes/sec rate per PID by diffing cumulative nettop counters
+        var rateByPID: [Int32: (inBps: Double, outBps: Double)] = [:]
+        for (pid, curr) in trafficByPID {
+            if let prev = previousTrafficByPID[pid] {
+                let dt = now.timeIntervalSince(prev.timestamp)
+                if dt > 0.2 {
+                    let deltaIn = curr.bytesIn >= prev.bytesIn ? Double(curr.bytesIn - prev.bytesIn) : 0
+                    let deltaOut = curr.bytesOut >= prev.bytesOut ? Double(curr.bytesOut - prev.bytesOut) : 0
+                    rateByPID[pid] = (deltaIn / dt, deltaOut / dt)
+                }
+            }
+            previousTrafficByPID[pid] = (curr.bytesIn, curr.bytesOut, now)
+        }
+        let activePIDs = Set(trafficByPID.keys)
+        previousTrafficByPID = previousTrafficByPID.filter { activePIDs.contains($0.key) }
 
         let rawEntries = parseLsof(lsofOutput)
         var uniqueEntries: [RawSocket] = []
@@ -325,7 +383,17 @@ actor ThreatScannerService {
             }
         }
 
-        let now = Date()
+        // Update accurate reconnection-cycle beacon tracker (increments only on new/re-established connections)
+        var currentBeaconKeys = Set<String>()
+        for entry in uniqueEntries {
+            let key = "\(entry.pid)-\(entry.remoteIP)"
+            currentBeaconKeys.insert(key)
+            if !previousActiveBeaconKeys.contains(key) {
+                beaconCycleCount[key] = (beaconCycleCount[key] ?? 0) + 1
+            }
+        }
+        previousActiveBeaconKeys = currentBeaconKeys
+
         var records: [OutboundConnectionRecord] = []
 
         for entry in uniqueEntries {
@@ -335,23 +403,30 @@ actor ThreatScannerService {
             let sha = shaByPath[execPath]
             let persistence = persistenceByPath[execPath]
 
+            let psEntry = psSnapshot[entry.pid]
+            let ppid = psEntry?.ppid ?? 0
+            let parentName = psSnapshot[ppid]?.comm ?? (ppid == 1 ? "launchd" : "Unknown")
+            let cmdLine = psEntry?.commandLine ?? execPath
+
             let beaconKey = "\(entry.pid)-\(entry.remoteIP)"
-            let beaconCount = (beaconTracker[beaconKey] ?? 0) + 1
-            beaconTracker[beaconKey] = beaconCount
+            let beaconCount = beaconCycleCount[beaconKey] ?? 1
 
             let traffic = trafficByPID[entry.pid] ?? (bytesIn: 0, bytesOut: 0)
+            let rates = rateByPID[entry.pid] ?? (inBps: 0, outBps: 0)
             let hostname = getCachedHostnameOrResolveAsync(ip: entry.remoteIP)
             let geoIP = await geoIPService.getCachedOrFetchAsync(ip: entry.remoteIP)
 
             let (score, severity, reasons) = evaluateThreat(
                 processName: entry.command,
                 executablePath: execPath,
+                commandLine: cmdLine,
                 remoteIP: entry.remoteIP,
                 remotePort: entry.remotePort,
                 remoteHostname: hostname,
                 protocolType: entry.proto,
                 bytesOut: traffic.bytesOut,
                 bytesIn: traffic.bytesIn,
+                bytesOutPerSec: rates.outBps,
                 signatureStatus: sig,
                 beaconCount: beaconCount,
                 trustedProcesses: trustedProcesses,
@@ -364,6 +439,9 @@ actor ThreatScannerService {
             records.append(OutboundConnectionRecord(
                 id: connID,
                 pid: entry.pid,
+                parentPID: ppid,
+                parentProcessName: parentName,
+                commandLine: cmdLine,
                 processName: entry.command,
                 executablePath: execPath,
                 binarySHA256: sha,
@@ -377,6 +455,8 @@ actor ThreatScannerService {
                 state: entry.state,
                 bytesOut: traffic.bytesOut,
                 bytesIn: traffic.bytesIn,
+                bytesOutPerSec: rates.outBps,
+                bytesInPerSec: rates.inBps,
                 signatureStatus: sig,
                 persistenceEntry: persistence,
                 threatScore: score,
@@ -389,20 +469,44 @@ actor ThreatScannerService {
 
         return records.sorted {
             if $0.threatScore != $1.threatScore { return $0.threatScore > $1.threatScore }
+            if $0.bytesOutPerSec != $1.bytesOutPerSec { return $0.bytesOutPerSec > $1.bytesOutPerSec }
             if $0.bytesOut != $1.bytesOut { return $0.bytesOut > $1.bytesOut }
             return $0.processName.localizedCaseInsensitiveCompare($1.processName) == .orderedAscending
         }
     }
 
+    private func captureProcessTable() async -> [Int32: PSProcessSnapshot] {
+        let result = await Self.runCommand("/bin/ps", arguments: ["-ax", "-o", "pid=,ppid=,args="], timeout: 4.0)
+        guard result.exitCode == 0 else { return [:] }
+
+        var table: [Int32: PSProcessSnapshot] = [:]
+        for line in result.stdout.split(separator: "\n", omittingEmptySubsequences: true) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            let parts = trimmed.split(maxSplits: 2, omittingEmptySubsequences: true, whereSeparator: { $0.isWhitespace })
+            guard parts.count >= 3,
+                  let pid = Int32(parts[0]),
+                  let ppid = Int32(parts[1]) else {
+                continue
+            }
+            let args = String(parts[2])
+            let firstToken = args.split(separator: " ", maxSplits: 1).first.map(String.init) ?? args
+            let comm = URL(fileURLWithPath: firstToken).lastPathComponent
+            table[pid] = PSProcessSnapshot(pid: pid, ppid: ppid, commandLine: args, comm: comm)
+        }
+        return table
+    }
+
     private func evaluateThreat(
         processName: String,
         executablePath: String,
+        commandLine: String,
         remoteIP: String,
         remotePort: Int,
         remoteHostname: String?,
         protocolType: String,
         bytesOut: UInt64,
         bytesIn: UInt64,
+        bytesOutPerSec: Double,
         signatureStatus: ThreatSignatureStatus,
         beaconCount: Int,
         trustedProcesses: Set<String>,
@@ -553,10 +657,37 @@ actor ThreatScannerService {
             ))
         }
 
+        // Suspicious command-line forensics (Reverse shells, inline staged payloads)
+        let lowerCmd = commandLine.lowercased()
+        if !isLocal {
+            for item in Self.suspiciousCmdPatterns where lowerCmd.contains(item.pattern) {
+                score += 25
+                reasons.append(ThreatReasonItem(
+                    titleFA: "الگوی مشکوک در خط فرمان (EDR)",
+                    titleEN: "Suspicious Command-Line Pattern (EDR)",
+                    detailFA: "\(item.fa): \(String(commandLine.prefix(100)))",
+                    detailEN: "\(item.en): \(String(commandLine.prefix(100)))",
+                    points: 25
+                ))
+                break
+            }
+        }
+
         let fiveMB: UInt64 = 5 * 1024 * 1024
         let oneMB: UInt64 = 1024 * 1024
+        let highUploadRateBps: Double = 250 * 1024 // 250 KB/s active upload
         if !isLocal && !Self.expectedHighUploadProcesses.contains(processName) {
-            if bytesOut >= fiveMB && bytesOut > bytesIn * 2 {
+            if bytesOutPerSec >= highUploadRateBps && !signatureStatus.isTrustedSignature {
+                score += 30
+                let rateStr = OutboundConnectionRecord.formatRate(bytesOutPerSec)
+                reasons.append(ThreatReasonItem(
+                    titleFA: "خروج سریع و فعال دیتا (آپلود لحظه‌ای بالا)",
+                    titleEN: "Active High-Speed Outbound Exfiltration",
+                    detailFA: "برنامه نامعتبر با سرعت لحظه‌ای \(rateStr) در حال ارسال دیتا به \(remoteIP) است.",
+                    detailEN: "Untrusted process actively uploading at \(rateStr) to \(remoteIP).",
+                    points: 30
+                ))
+            } else if bytesOut >= fiveMB && bytesOut > bytesIn * 2 {
                 score += 30
                 let formatted = ByteCountFormatter.string(fromByteCount: Int64(bytesOut), countStyle: .binary)
                 reasons.append(ThreatReasonItem(
@@ -579,14 +710,14 @@ actor ThreatScannerService {
             }
         }
 
-        if !isLocal && beaconCount >= 8 && !signatureStatus.isTrustedSignature {
-            score += 20
+        if !isLocal && beaconCount >= 5 && !signatureStatus.isTrustedSignature {
+            score += 25
             reasons.append(ThreatReasonItem(
-                titleFA: "الگوی اتصال منظم بات‌گونه (Beaconing)",
-                titleEN: "Repeated Periodic Connections (Beaconing)",
-                detailFA: "\(beaconCount) بار اتصال تکراری به \(remoteIP) مشاهده شد (مشابه رفتار بات/C2).",
-                detailEN: "Observed \(beaconCount) repeated outbound intervals to \(remoteIP), typical of bot/C2 traffic.",
-                points: 20
+                titleFA: "الگوی اتصال مجدد منظم بات‌گونه (Beaconing)",
+                titleEN: "Periodic Reconnection Pattern (Beaconing)",
+                detailFA: "\(beaconCount) چرخه اتصال مجدد به \(remoteIP) مشاهده شد (مشابه رفتار بات/C2).",
+                detailEN: "Observed \(beaconCount) distinct reconnection cycles to \(remoteIP), typical of bot/C2 traffic.",
+                points: 25
             ))
         }
 

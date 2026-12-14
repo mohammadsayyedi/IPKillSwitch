@@ -431,14 +431,20 @@ private struct ThreatConnectionRow: View {
             }
 
             VStack(alignment: .trailing, spacing: 2) {
-                Text("↑ \(connection.formattedBytesOut)")
-                    .font(.system(.caption, design: .monospaced).bold())
-                    .foregroundColor(connection.bytesOut > 1024 * 1024 ? .orange : .primary)
+                if connection.bytesOutPerSec >= 1024 {
+                    Text("↑ \(connection.formattedOutRate)")
+                        .font(.system(.caption, design: .monospaced).bold())
+                        .foregroundColor(.orange)
+                } else {
+                    Text("↑ \(connection.formattedBytesOut)")
+                        .font(.system(.caption, design: .monospaced).bold())
+                        .foregroundColor(connection.bytesOut > 1024 * 1024 ? .orange : .primary)
+                }
                 Text("↓ \(connection.formattedBytesIn)")
                     .font(.system(.caption2, design: .monospaced))
                     .foregroundColor(.secondary)
             }
-            .frame(width: 82, alignment: .trailing)
+            .frame(width: 90, alignment: .trailing)
             .environment(\.layoutDirection, .leftToRight)
         }
         .padding(.vertical, 3)
@@ -596,6 +602,7 @@ private struct ThreatInspectorPanel: View {
                         .font(.subheadline.bold())
 
                     InfoLine(label: "PID / User", value: "\(connection.pid) (\(connection.user))")
+                    InfoLine(label: l10n.t("پروسس والد", "Parent Proc"), value: "\(connection.parentProcessName) (PPID \(connection.parentPID))")
                     InfoLine(label: l10n.t("امضا", "Signature"), value: connection.signatureStatus.displayName(l10n: l10n))
                     InfoLine(label: l10n.t("مقصد", "Remote"), value: "\(connection.remoteIP):\(connection.remotePort)")
                     if let geo = connection.geoIP {
@@ -610,9 +617,26 @@ private struct ThreatInspectorPanel: View {
                     if let host = connection.remoteHostname {
                         InfoLine(label: l10n.t("دامنه", "Hostname"), value: host)
                     }
+                    InfoLine(label: l10n.t("سرعت لحظه‌ای", "Live Rate"), value: "↑ \(connection.formattedOutRate) / ↓ \(connection.formattedInRate)")
                     InfoLine(label: l10n.t("ارسالی (↑)", "Sent (↑)"), value: connection.formattedBytesOut)
                     InfoLine(label: l10n.t("دریافتی (↓)", "Received (↓)"), value: connection.formattedBytesIn)
-                    InfoLine(label: l10n.t("تکرار اتصال", "Intervals"), value: "\(connection.beaconCount)x")
+                    InfoLine(label: l10n.t("چرخه‌های اتصال", "Reconnects"), value: "\(connection.beaconCount)x")
+
+                    if !connection.commandLine.isEmpty {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(l10n.t("آرگومان‌های خط فرمان (Command Line)", "Command-Line Arguments"))
+                                .font(.caption2.bold())
+                                .foregroundColor(.secondary)
+                            Text(connection.commandLine)
+                                .font(.system(.caption2, design: .monospaced))
+                                .textSelection(.enabled)
+                                .padding(6)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
+                                .environment(\.layoutDirection, .leftToRight)
+                        }
+                        .padding(.top, 4)
+                    }
 
                     if let sha = connection.binarySHA256 {
                         VStack(alignment: .leading, spacing: 2) {
