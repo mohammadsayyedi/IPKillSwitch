@@ -23,7 +23,6 @@ struct ThreatMonitorView: View {
 
     private var filteredConnections: [NetworkConnection] {
         appState.connections.filter { conn in
-            // Filter chip
             switch vm.selectedFilter {
             case .all:
                 break
@@ -32,20 +31,21 @@ struct ThreatMonitorView: View {
             case .unsigned:
                 guard !conn.signatureStatus.isTrustedSignature else { return false }
             case .highUpload:
-                guard conn.bytesOut >= 512 * 1024 else { return false } // >= 512 KB
+                guard conn.bytesOut >= 512 * 1024 || conn.bytesOutPerSec >= 50 * 1024 else { return false }
             case .externalOnly:
                 guard !ThreatAnalyzer.isPrivateOrLocalIP(conn.remoteIP) else { return false }
             }
 
-            // Search query
             let q = vm.searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             if !q.isEmpty {
                 let matchesName = conn.processName.lowercased().contains(q)
                 let matchesIP = conn.remoteIP.lowercased().contains(q)
                 let matchesHost = (conn.remoteHostname ?? "").lowercased().contains(q)
+                let matchesGeo = (conn.remoteGeo?.shortLabel ?? "").lowercased().contains(q)
                 let matchesPath = conn.executablePath.lowercased().contains(q)
+                let matchesCmd = (conn.forensics?.commandLine ?? "").lowercased().contains(q)
                 let matchesPort = "\(conn.remotePort)".contains(q)
-                return matchesName || matchesIP || matchesHost || matchesPath || matchesPort
+                return matchesName || matchesIP || matchesHost || matchesGeo || matchesPath || matchesCmd || matchesPort
             }
             return true
         }
@@ -80,8 +80,9 @@ struct ThreatMonitorView: View {
                     color: appState.unsignedConnectionCount > 0 ? .orange : .green
                 )
                 KPICard(
-                    title: "Outbound Data",
-                    value: ByteCountFormatter.string(fromByteCount: Int64(appState.totalOutboundBytes), countStyle: .binary),
+                    title: "Live Upload Rate",
+                    value: NetworkConnection.formatRate(appState.currentUploadRateBps),
+                    subtitle: "Total ↑ \(ByteCountFormatter.string(fromByteCount: Int64(appState.totalOutboundBytes), countStyle: .binary))",
                     icon: "arrow.up.circle.fill",
                     color: .purple
                 )
@@ -89,6 +90,47 @@ struct ThreatMonitorView: View {
             .padding(.horizontal, 16)
             .padding(.top, 14)
             .padding(.bottom, 10)
+
+            // Interactive New-App Alert Banner (when enabled and untrusted app connects)
+            if let alertConn = appState.pendingAppAlerts.first {
+                HStack(spacing: 12) {
+                    Image(systemName: "bell.badge.fill")
+                        .foregroundColor(.orange)
+                        .font(.title3)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("New Untrusted App Connecting: \(alertConn.processName) (PID \(alertConn.pid))")
+                            .font(.subheadline.bold())
+                        Text("Destination: \(alertConn.remoteDisplay) • Path: \(alertConn.executablePath)")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    Button("Allow App") {
+                        Task { await appState.setAppRule(processName: alertConn.processName, executablePath: alertConn.executablePath, action: .allow) }
+                    }
+                    .controlSize(.small)
+                    Button("Block & Kill") {
+                        Task {
+                            await appState.setAppRule(processName: alertConn.processName, executablePath: alertConn.executablePath, action: .block, autoKill: true)
+                            await appState.killProcess(pid: alertConn.pid, name: alertConn.processName)
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red)
+                    .controlSize(.small)
+                    Button {
+                        appState.dismissAppAlert(processName: alertConn.processName)
+                    } label: {
+                        Image(systemName: "xmark")
+                    }
+                    .buttonStyle(.borderless)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(Color.orange.opacity(0.14))
+                .overlay(Rectangle().frame(height: 1).foregroundColor(Color.orange.opacity(0.35)), alignment: .bottom)
+            }
 
             // Filter & Controls Bar
             HStack(spacing: 10) {
@@ -98,13 +140,18 @@ struct ThreatMonitorView: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                .frame(maxWidth: 480)
+                .frame(maxWidth: 460)
 
-                TextField("Search process, IP, domain, port...", text: $vm.searchText)
+                TextField("Search process, IP, domain, country, cmd...", text: $vm.searchText)
                     .textFieldStyle(.roundedBorder)
                     .frame(minWidth: 180)
 
                 Spacer()
+
+                Toggle("Alert Mode", isOn: $appState.interactiveAlertMode)
+                    .toggleStyle(.checkbox)
+                    .font(.caption)
+                    .help("Prompt to Allow or Block whenever a new untrusted app connects externally")
 
                 Picker("Interval", selection: $appState.refreshInterval) {
                     Text("2s").tag(2.0)
@@ -112,7 +159,7 @@ struct ThreatMonitorView: View {
                     Text("5s").tag(5.0)
                     Text("10s").tag(10.0)
                 }
-                .frame(width: 72)
+                .frame(width: 68)
                 .help("Auto-scan interval")
 
                 Button {
@@ -136,14 +183,13 @@ struct ThreatMonitorView: View {
                 }
                 .controlSize(.small)
                 .disabled(appState.isScanning)
-                .help("Scan outbound connections now")
             }
             .padding(.horizontal, 16)
-            .padding(.bottom, 10)
+            .padding(.vertical, 8)
 
             Divider()
 
-            // Main Split: Connection List + Right Inspector
+            // Main Split: Connection List + Right Forensics Inspector
             HSplitView {
                 // Connection List
                 VStack(spacing: 0) {
@@ -167,14 +213,29 @@ struct ThreatMonitorView: View {
                                     Button("Block Remote IP (\(conn.remoteIP))") {
                                         Task { await appState.blockIP(conn.remoteIP) }
                                     }
+                                    Button("Block App (\(conn.processName))") {
+                                        Task { await appState.setAppRule(processName: conn.processName, executablePath: conn.executablePath, action: .block, autoKill: true) }
+                                    }
                                     Button("Kill Process (\(conn.processName))") {
                                         vm.pendingKillConnection = conn
+                                    }
+                                    Divider()
+                                    Button("Lookup IP on VirusTotal") {
+                                        appState.openVirusTotalIP(conn.remoteIP)
+                                    }
+                                    Button("Lookup IP on AbuseIPDB") {
+                                        appState.openAbuseIPDB(conn.remoteIP)
+                                    }
+                                    if let hash = conn.forensics?.sha256 {
+                                        Button("Lookup Binary SHA-256 on VirusTotal") {
+                                            appState.openVirusTotalHash(hash)
+                                        }
                                     }
                                     Divider()
                                     Button("Reveal Binary in Finder") {
                                         appState.revealInFinder(path: conn.executablePath)
                                     }
-                                    Button("Trust Process (\(conn.processName))") {
+                                    Button("Trust / Allow Process (\(conn.processName))") {
                                         Task { await appState.trustProcess(conn.processName) }
                                     }
                                 }
@@ -182,30 +243,25 @@ struct ThreatMonitorView: View {
                         .listStyle(.inset(alternatesRowBackgrounds: true))
                     }
                 }
-                .frame(minWidth: 460)
+                .frame(minWidth: 480)
 
-                // Right Inspector Panel
+                // Right Forensics Inspector Panel
                 if let conn = selectedConnection {
                     ConnectionInspectorView(
                         connection: conn,
                         isBlocked: appState.blockedIPs.contains(conn.remoteIP),
-                        onBlockIP: {
-                            Task { await appState.blockIP(conn.remoteIP) }
-                        },
-                        onUnblockIP: {
-                            Task { await appState.unblockIP(conn.remoteIP) }
-                        },
-                        onKillProcess: {
-                            vm.pendingKillConnection = conn
-                        },
-                        onTrustProcess: {
-                            Task { await appState.trustProcess(conn.processName) }
-                        },
-                        onRevealInFinder: {
-                            appState.revealInFinder(path: conn.executablePath)
-                        }
+                        appRule: appState.appFirewallRules[conn.processName],
+                        onBlockIP: { Task { await appState.blockIP(conn.remoteIP) } },
+                        onUnblockIP: { Task { await appState.unblockIP(conn.remoteIP) } },
+                        onKillProcess: { vm.pendingKillConnection = conn },
+                        onAllowApp: { Task { await appState.setAppRule(processName: conn.processName, executablePath: conn.executablePath, action: .allow) } },
+                        onBlockApp: { Task { await appState.setAppRule(processName: conn.processName, executablePath: conn.executablePath, action: .block, autoKill: true) } },
+                        onRevealInFinder: { appState.revealInFinder(path: conn.executablePath) },
+                        onVirusTotalIP: { appState.openVirusTotalIP(conn.remoteIP) },
+                        onAbuseIPDB: { appState.openAbuseIPDB(conn.remoteIP) },
+                        onVirusTotalHash: { hash in appState.openVirusTotalHash(hash) }
                     )
-                    .frame(minWidth: 300, idealWidth: 340, maxWidth: 420)
+                    .frame(minWidth: 320, idealWidth: 360, maxWidth: 440)
                 } else {
                     VStack(spacing: 10) {
                         Image(systemName: "magnifyingglass.circle")
@@ -213,13 +269,13 @@ struct ThreatMonitorView: View {
                             .foregroundColor(.secondary)
                         Text("Select a Connection")
                             .font(.headline)
-                        Text("Click any outbound connection to inspect its binary path, code signature, threat score breakdown, and block or terminate it.")
+                        Text("Inspect process forensics (Parent PID, command-line arguments, SHA-256 hash, LaunchAgent persistence), VirusTotal reputation, and Per-App firewall controls.")
                             .font(.caption)
                             .foregroundColor(.secondary)
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 24)
                     }
-                    .frame(minWidth: 280, idealWidth: 320, maxWidth: 400, maxHeight: .infinity)
+                    .frame(minWidth: 280, idealWidth: 340, maxWidth: 400, maxHeight: .infinity)
                     .background(Color(nsColor: .controlBackgroundColor).opacity(0.5))
                 }
             }
@@ -268,10 +324,12 @@ private struct KPICard: View {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(value)
                         .font(.title3.bold())
+                        .lineLimit(1)
                     if let sub = subtitle {
                         Text(sub)
                             .font(.caption2)
                             .foregroundColor(color)
+                            .lineLimit(1)
                     }
                 }
             }
@@ -308,13 +366,10 @@ private struct ConnectionRowView: View {
                         .font(.caption2.monospaced())
                         .foregroundColor(.secondary)
                     if isBlocked {
-                        Text("BLOCKED")
-                            .font(.system(size: 9, weight: .bold))
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(Color.red.opacity(0.2))
-                            .foregroundColor(.red)
-                            .clipShape(Capsule())
+                        BadgePill(text: "BLOCKED", color: .red)
+                    }
+                    if connection.forensics?.hasPersistence == true {
+                        BadgePill(text: "PERSISTENT", color: .purple)
                     }
                 }
 
@@ -328,43 +383,77 @@ private struct ConnectionRowView: View {
                         .lineLimit(1)
                 }
             }
-            .frame(minWidth: 160, alignment: .leading)
+            .frame(minWidth: 165, alignment: .leading)
 
             Spacer()
 
-            // Remote Destination
-            VStack(alignment: .trailing, spacing: 3) {
+            // Remote Destination + GeoIP
+            VStack(alignment: .trailing, spacing: 2) {
                 Text(connection.remoteDisplay)
                     .font(.system(.caption, design: .monospaced))
                     .lineLimit(1)
-                Text("\(connection.protocolType) • \(connection.state)")
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
+                HStack(spacing: 6) {
+                    if let geo = connection.remoteGeo, !geo.shortLabel.isEmpty {
+                        Text(geo.shortLabel)
+                            .font(.caption2)
+                            .foregroundColor(.blue)
+                            .lineLimit(1)
+                    }
+                    Text("\(connection.protocolType) • \(connection.state)")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
             }
 
-            // Data Volume
+            // Live Rate & Data Volume
             VStack(alignment: .trailing, spacing: 2) {
-                Text("↑ \(connection.formattedBytesOut)")
-                    .font(.system(.caption, design: .monospaced).bold())
-                    .foregroundColor(connection.bytesOut > 1024 * 1024 ? .orange : .primary)
+                if connection.bytesOutPerSec >= 1024 {
+                    Text("↑ \(connection.formattedOutRate)")
+                        .font(.system(.caption, design: .monospaced).bold())
+                        .foregroundColor(.orange)
+                } else {
+                    Text("↑ \(connection.formattedBytesOut)")
+                        .font(.system(.caption, design: .monospaced).bold())
+                        .foregroundColor(connection.bytesOut > 1024 * 1024 ? .orange : .primary)
+                }
                 Text("↓ \(connection.formattedBytesIn)")
                     .font(.system(.caption2, design: .monospaced))
                     .foregroundColor(.secondary)
             }
-            .frame(width: 85, alignment: .trailing)
+            .frame(width: 92, alignment: .trailing)
         }
         .padding(.vertical, 4)
+    }
+}
+
+private struct BadgePill: View {
+    let text: String
+    let color: Color
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 9, weight: .bold))
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(color.opacity(0.18))
+            .foregroundColor(color)
+            .clipShape(Capsule())
     }
 }
 
 private struct ConnectionInspectorView: View {
     let connection: NetworkConnection
     let isBlocked: Bool
+    let appRule: AppFirewallRule?
     let onBlockIP: () -> Void
     let onUnblockIP: () -> Void
     let onKillProcess: () -> Void
-    let onTrustProcess: () -> Void
+    let onAllowApp: () -> Void
+    let onBlockApp: () -> Void
     let onRevealInFinder: () -> Void
+    let onVirusTotalIP: () -> Void
+    let onAbuseIPDB: () -> Void
+    let onVirusTotalHash: (String) -> Void
 
     var body: some View {
         ScrollView {
@@ -377,14 +466,14 @@ private struct ConnectionInspectorView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(connection.processName)
                             .font(.headline)
-                        Text("Threat Level: \(connection.threatLevel.rawValue) (\(connection.threatScore)/100)")
+                        Text("Threat Score: \(connection.threatScore)/100 (\(connection.threatLevel.rawValue))")
                             .font(.caption.bold())
                             .foregroundColor(connection.threatLevel.color)
                     }
                     Spacer()
                 }
 
-                // Quick Action Buttons
+                // Quick Response Actions
                 VStack(spacing: 8) {
                     HStack(spacing: 8) {
                         if isBlocked {
@@ -411,17 +500,42 @@ private struct ConnectionInspectorView: View {
                     }
 
                     HStack(spacing: 8) {
-                        Button(action: onTrustProcess) {
-                            Label("Trust Process", systemImage: "checkmark.shield")
+                        Button(action: onAllowApp) {
+                            Label(appRule?.action == .allow ? "Allowed ✓" : "Allow App", systemImage: "checkmark.shield")
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.bordered)
+                        .tint(appRule?.action == .allow ? .green : nil)
 
-                        Button(action: onRevealInFinder) {
-                            Label("Reveal Binary", systemImage: "folder")
+                        Button(action: onBlockApp) {
+                            Label(appRule?.action == .block ? "Blocked ✓" : "Block App", systemImage: "nosign")
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.bordered)
+                        .tint(.red)
+                    }
+
+                    HStack(spacing: 8) {
+                        Button(action: onRevealInFinder) {
+                            Label("Finder", systemImage: "folder")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        Button(action: onVirusTotalIP) {
+                            Label("VT IP", systemImage: "safari")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        Button(action: onAbuseIPDB) {
+                            Label("AbuseIPDB", systemImage: "shield.lefthalf.filled")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                     }
                 }
 
@@ -465,9 +579,63 @@ private struct ConnectionInspectorView: View {
 
                 Divider()
 
+                // Deep Process Forensics (EDR)
+                if let forensics = connection.forensics {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Process Forensics (EDR)")
+                            .font(.subheadline.bold())
+
+                        DetailRow(label: "Parent Proc", value: "\(forensics.parentName) (PPID \(forensics.parentPID))")
+
+                        if forensics.hasPersistence {
+                            HStack {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundColor(.purple)
+                                Text("Boot Persistence: \(forensics.persistencePaths.map { URL(fileURLWithPath: $0).lastPathComponent }.joined(separator: ", "))")
+                                    .font(.caption2.bold())
+                                    .foregroundColor(.purple)
+                            }
+                        }
+
+                        if let hash = forensics.sha256 {
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack {
+                                    Text("Binary SHA-256")
+                                        .font(.caption2.bold())
+                                        .foregroundColor(.secondary)
+                                    Spacer()
+                                    Button("Check on VirusTotal") {
+                                        onVirusTotalHash(hash)
+                                    }
+                                    .buttonStyle(.link)
+                                    .font(.caption2)
+                                }
+                                Text(hash)
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .textSelection(.enabled)
+                                    .lineLimit(2)
+                            }
+                        }
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Command-Line Arguments")
+                                .font(.caption2.bold())
+                                .foregroundColor(.secondary)
+                            Text(forensics.commandLine)
+                                .font(.system(size: 10, design: .monospaced))
+                                .textSelection(.enabled)
+                                .padding(6)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
+                        }
+                    }
+
+                    Divider()
+                }
+
                 // Technical Metadata
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Connection & Process Details")
+                    Text("Connection Metadata")
                         .font(.subheadline.bold())
 
                     DetailRow(label: "PID / User", value: "\(connection.pid) (\(connection.user))")
@@ -476,11 +644,13 @@ private struct ConnectionInspectorView: View {
                     if let host = connection.remoteHostname {
                         DetailRow(label: "Hostname", value: host)
                     }
-                    DetailRow(label: "Local Endpoint", value: connection.localEndpoint)
+                    if let geo = connection.remoteGeo, !geo.shortLabel.isEmpty {
+                        DetailRow(label: "GeoIP / ASN", value: "\(geo.country) • \(geo.org)")
+                    }
                     DetailRow(label: "Protocol / State", value: "\(connection.protocolType) / \(connection.state)")
-                    DetailRow(label: "Data Sent (↑)", value: connection.formattedBytesOut)
-                    DetailRow(label: "Data Received (↓)", value: connection.formattedBytesIn)
-                    DetailRow(label: "Observed Intervals", value: "\(connection.beaconCount)x")
+                    DetailRow(label: "Live Rate", value: "↑ \(connection.formattedOutRate) / ↓ \(connection.formattedInRate)")
+                    DetailRow(label: "Total Volume", value: "↑ \(connection.formattedBytesOut) / ↓ \(connection.formattedBytesIn)")
+                    DetailRow(label: "Reconnects", value: "\(connection.beaconCount) cycle(s)")
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Executable Path")
@@ -490,7 +660,7 @@ private struct ConnectionInspectorView: View {
                             .font(.system(.caption2, design: .monospaced))
                             .textSelection(.enabled)
                     }
-                    .padding(.top, 4)
+                    .padding(.top, 2)
                 }
             }
             .padding(14)
@@ -508,7 +678,7 @@ private struct DetailRow: View {
             Text(label)
                 .font(.caption2)
                 .foregroundColor(.secondary)
-                .frame(width: 100, alignment: .leading)
+                .frame(width: 96, alignment: .leading)
             Text(value)
                 .font(.system(.caption2, design: .monospaced))
                 .textSelection(.enabled)

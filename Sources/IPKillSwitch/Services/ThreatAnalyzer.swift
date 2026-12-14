@@ -47,6 +47,19 @@ enum ThreatAnalyzer {
         "osascript", "bash", "sh", "zsh", "php", "socat", "ssh", "scp", "rsync"
     ]
 
+    /// Suspicious command-line patterns frequently used in reverse shells or staged payload downloads.
+    static let suspiciousCmdPatterns: [(pattern: String, description: String)] = [
+        ("/dev/tcp/", "Bash TCP reverse shell redirection"),
+        ("base64 -d", "Base64-decoded payload execution"),
+        ("base64 --decode", "Base64-decoded payload execution"),
+        ("curl ", "Direct curl execution in command line"),
+        ("nc -e", "Netcat reverse shell (-e)"),
+        ("mkfifo", "Named pipe reverse shell pattern"),
+        ("python -c", "Inline Python one-liner execution"),
+        ("python3 -c", "Inline Python3 one-liner execution"),
+        ("osascript -e", "Inline AppleScript execution")
+    ]
+
     static func isPrivateOrLocalIP(_ ip: String) -> Bool {
         if ip == "127.0.0.1" || ip == "::1" || ip == "localhost" { return true }
         if ip.hasPrefix("10.") || ip.hasPrefix("192.168.") || ip.hasPrefix("169.254.") { return true }
@@ -60,6 +73,16 @@ enum ThreatAnalyzer {
         return false
     }
 
+    static func matchesIndicatorSet(ip: String, exactSet: Set<String>, cidrList: [String]) -> String? {
+        if exactSet.contains(ip) { return ip }
+        for cidr in cidrList {
+            if FirewallManager.ipMatchesCIDR(ip: ip, cidr: cidr) {
+                return cidr
+            }
+        }
+        return nil
+    }
+
     static func analyze(
         processName: String,
         executablePath: String,
@@ -69,19 +92,24 @@ enum ThreatAnalyzer {
         protocolType: String,
         bytesOut: UInt64,
         bytesIn: UInt64,
+        bytesOutPerSec: Double,
         signatureStatus: CodeSignatureStatus,
+        forensics: ProcessForensicInfo?,
         beaconCount: Int,
         trustedProcesses: Set<String>,
-        threatFeedIPs: Set<String>,
-        blockedIPs: Set<String>
+        appRule: AppFirewallRule?,
+        threatExactIPs: Set<String>,
+        threatCIDRs: [String],
+        blockedExactIPs: Set<String>,
+        blockedCIDRs: [String]
     ) -> ThreatAssessment {
-        // User explicitly trusted this process name or executable path
-        if trustedProcesses.contains(processName) || trustedProcesses.contains(executablePath) {
+        // Per-App explicit ALLOW or User trusted list
+        if appRule?.action == .allow || trustedProcesses.contains(processName) || trustedProcesses.contains(executablePath) {
             return ThreatAssessment(
                 score: 0,
                 level: .safe,
                 reasons: [
-                    ThreatReason(title: "Trusted Process", detail: "Explicitly allowlisted by user.", points: 0)
+                    ThreatReason(title: "Trusted / Allowed App", detail: "Explicitly allowed by your Per-App policy or allowlist.", points: 0)
                 ]
             )
         }
@@ -90,12 +118,29 @@ enum ThreatAnalyzer {
         var score = 0
         var reasons: [ThreatReason] = []
 
-        // 1. Known Threat Intelligence / Blocked IP
-        if threatFeedIPs.contains(remoteIP) || blockedIPs.contains(remoteIP) {
+        // 0. Per-App Firewall Block Policy Violation
+        if appRule?.action == .block {
+            score += 65
+            reasons.append(ThreatReason(
+                title: "Blocked by Per-App Firewall Rule",
+                detail: "\(processName) is blocked by your Per-App policy and attempted outbound communication.",
+                points: 65
+            ))
+        }
+
+        // 1. Known Threat Intelligence / Blocked IP or CIDR
+        if let matchedBlock = matchesIndicatorSet(ip: remoteIP, exactSet: blockedExactIPs, cidrList: blockedCIDRs) {
             score += 55
             reasons.append(ThreatReason(
-                title: "Blocklisted / Known Threat IP",
-                detail: "\(remoteIP) matches your threat intelligence or blocklist.",
+                title: "Matched Active Blocklist (\(matchedBlock))",
+                detail: "\(remoteIP) matches your active PF blocklist.",
+                points: 55
+            ))
+        } else if let matchedThreat = matchesIndicatorSet(ip: remoteIP, exactSet: threatExactIPs, cidrList: threatCIDRs) {
+            score += 55
+            reasons.append(ThreatReason(
+                title: "Threat Intelligence Match (\(matchedThreat))",
+                detail: "\(remoteIP) appears in Threat Intelligence feeds (C2 / Compromised / DROP).",
                 points: 55
             ))
         }
@@ -155,7 +200,36 @@ enum ThreatAnalyzer {
             ))
         }
 
-        // 4. Suspicious / Malware / C2 Ports
+        // 4. Suspicious Command-Line & Persistence Forensics
+        if let f = forensics {
+            let lowerCmd = f.commandLine.lowercased()
+            if !isLocal {
+                for item in suspiciousCmdPatterns where lowerCmd.contains(item.pattern) {
+                    // Avoid flagging normal curl if already covered by LOLBin unless chained
+                    if item.pattern == "curl " && !lowerCmd.contains("|") && !lowerCmd.contains("-d ") && !lowerCmd.contains("--data") {
+                        continue
+                    }
+                    score += 25
+                    reasons.append(ThreatReason(
+                        title: "Suspicious Command-Line Pattern",
+                        detail: "\(item.description): \(String(f.commandLine.prefix(100)))",
+                        points: 25
+                    ))
+                    break
+                }
+            }
+            if f.hasPersistence && !signatureStatus.isTrustedSignature {
+                score += 25
+                let plistName = URL(fileURLWithPath: f.persistencePaths.first ?? "").lastPathComponent
+                reasons.append(ThreatReason(
+                    title: "Untrusted Binary Registered for Boot Persistence",
+                    detail: "Found in macOS LaunchAgents/LaunchDaemons (\(plistName)).",
+                    points: 25
+                ))
+            }
+        }
+
+        // 5. Suspicious / Malware / C2 Ports
         if let portReason = suspiciousPorts[remotePort] {
             let pts = (remotePort == 4444 || remotePort == 31337 || remotePort == 1337 || remotePort == 6667) ? 35 : 20
             score += pts
@@ -166,7 +240,7 @@ enum ThreatAnalyzer {
             ))
         }
 
-        // 5. Living-off-the-Land (LOLBin) External Connections
+        // 6. Living-off-the-Land (LOLBin) External Connections
         if !isLocal && lolbinNames.contains(processName.lowercased()) {
             score += 20
             reasons.append(ThreatReason(
@@ -176,40 +250,48 @@ enum ThreatAnalyzer {
             ))
         }
 
-        // 6. Data Exfiltration Heuristic (High Outbound Volume / Upload-Heavy Ratio)
+        // 7. Real-Time & Cumulative Data Exfiltration Heuristic
         let fiveMB: UInt64 = 5 * 1024 * 1024
         let oneMB: UInt64 = 1024 * 1024
+        let highRateBytesPerSec: Double = 250 * 1024 // 250 KB/s sustained upload
         if !isLocal && !expectedHighUploadProcesses.contains(processName) {
-            if bytesOut >= fiveMB && bytesOut > bytesIn * 2 {
+            if bytesOutPerSec >= highRateBytesPerSec && !signatureStatus.isTrustedSignature {
                 score += 30
+                reasons.append(ThreatReason(
+                    title: "Active High-Speed Outbound Exfiltration",
+                    detail: "Untrusted process actively uploading at \(NetworkConnection.formatRate(bytesOutPerSec)).",
+                    points: 30
+                ))
+            } else if bytesOut >= fiveMB && bytesOut > bytesIn * 2 {
+                score += 25
                 let formatted = ByteCountFormatter.string(fromByteCount: Int64(bytesOut), countStyle: .binary)
                 reasons.append(ThreatReason(
                     title: "Potential Data Exfiltration (High Upload)",
                     detail: "Sent \(formatted) outbound with upload-heavy ratio from a non-browser process.",
-                    points: 30
+                    points: 25
                 ))
             } else if bytesOut >= oneMB && !signatureStatus.isTrustedSignature {
-                score += 20
+                score += 15
                 let formatted = ByteCountFormatter.string(fromByteCount: Int64(bytesOut), countStyle: .binary)
                 reasons.append(ThreatReason(
                     title: "Untrusted Process Uploading Data",
                     detail: "Untrusted binary transmitted \(formatted) to \(remoteIP).",
-                    points: 20
+                    points: 15
                 ))
             }
         }
 
-        // 7. Bot-like Beaconing Pattern
-        if !isLocal && beaconCount >= 8 && !signatureStatus.isTrustedSignature {
-            score += 20
+        // 8. Bot-like Periodic Reconnection (Beaconing)
+        if !isLocal && beaconCount >= 5 && !signatureStatus.isTrustedSignature {
+            score += 25
             reasons.append(ThreatReason(
-                title: "Repeated Periodic Connections (Beaconing)",
-                detail: "Observed \(beaconCount) repeated outbound intervals to \(remoteIP), common in bot/C2 traffic.",
-                points: 20
+                title: "Periodic Reconnection Pattern (Beaconing)",
+                detail: "Observed \(beaconCount) distinct reconnection cycles to \(remoteIP), typical of C2 bots.",
+                points: 25
             ))
         }
 
-        // 8. Unencrypted Plaintext HTTP on Non-Local Traffic
+        // 9. Unencrypted Plaintext HTTP on Non-Local Traffic
         if !isLocal && remotePort == 80 && protocolType == "TCP" {
             score += 10
             reasons.append(ThreatReason(
@@ -219,7 +301,7 @@ enum ThreatAnalyzer {
             ))
         }
 
-        // 9. Raw IP connection with no reverse DNS for untrusted process
+        // 10. Raw IP connection with no reverse DNS for untrusted process
         if !isLocal && (remoteHostname == nil || remoteHostname == remoteIP) && !signatureStatus.isTrustedSignature {
             score += 10
             reasons.append(ThreatReason(

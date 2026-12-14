@@ -76,6 +76,98 @@ enum ThreatLevel: String, CaseIterable, Comparable, Codable {
     }
 }
 
+enum KillSwitchMode: String, CaseIterable, Identifiable, Codable {
+    case fullBlock = "Full Block"
+    case strictVPNOnly = "Strict VPN-Only"
+
+    var id: String { rawValue }
+
+    var description: String {
+        switch self {
+        case .fullBlock:
+            return "Blocks all outbound traffic except optional LAN and VPN server IP."
+        case .strictVPNOnly:
+            return "Allows outbound traffic ONLY through active VPN tunnel interfaces (utun/ipsec/wg) and blocks non-VPN leaks."
+        }
+    }
+}
+
+enum AppFirewallAction: String, CaseIterable, Identifiable, Codable {
+    case allow = "Allow"
+    case block = "Block"
+
+    var id: String { rawValue }
+
+    var color: Color {
+        switch self {
+        case .allow: return .green
+        case .block: return .red
+        }
+    }
+}
+
+struct AppFirewallRule: Identifiable, Codable, Hashable {
+    var id: String { processName }
+    let processName: String
+    var executablePath: String
+    var action: AppFirewallAction
+    var autoKillOnViolation: Bool
+    let createdAt: Date
+
+    init(processName: String, executablePath: String = "", action: AppFirewallAction, autoKillOnViolation: Bool = false, createdAt: Date = Date()) {
+        self.processName = processName
+        self.executablePath = executablePath
+        self.action = action
+        self.autoKillOnViolation = autoKillOnViolation
+        self.createdAt = createdAt
+    }
+}
+
+enum NetworkProfileType: String, CaseIterable, Identifiable, Codable {
+    case homeTrusted = "Trusted / Home"
+    case publicUntrusted = "Public / Untrusted Wi-Fi"
+
+    var id: String { rawValue }
+
+    var color: Color {
+        switch self {
+        case .homeTrusted: return .green
+        case .publicUntrusted: return .orange
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .homeTrusted: return "house.fill"
+        case .publicUntrusted: return "wifi.exclamationmark"
+        }
+    }
+}
+
+struct ProcessForensicInfo: Equatable, Hashable {
+    let parentPID: Int32
+    let parentName: String
+    let commandLine: String
+    let sha256: String?
+    let persistencePaths: [String]
+
+    var hasPersistence: Bool { !persistencePaths.isEmpty }
+}
+
+struct IPGeoInfo: Equatable, Hashable {
+    let ip: String
+    let countryCode: String
+    let country: String
+    let org: String
+
+    var shortLabel: String {
+        if !countryCode.isEmpty && !org.isEmpty {
+            return "\(countryCode) • \(org)"
+        }
+        return !countryCode.isEmpty ? countryCode : org
+    }
+}
+
 struct ThreatReason: Identifiable, Hashable {
     let id = UUID()
     let title: String
@@ -94,10 +186,14 @@ struct NetworkConnection: Identifiable, Hashable {
     let remoteIP: String
     let remotePort: Int
     var remoteHostname: String?
+    var remoteGeo: IPGeoInfo?
     let state: String // ESTABLISHED, SYN_SENT, etc.
     let bytesOut: UInt64
     let bytesIn: UInt64
+    let bytesOutPerSec: Double
+    let bytesInPerSec: Double
     let signatureStatus: CodeSignatureStatus
+    let forensics: ProcessForensicInfo?
     let threatScore: Int
     let threatLevel: ThreatLevel
     let threatReasons: [ThreatReason]
@@ -112,12 +208,53 @@ struct NetworkConnection: Identifiable, Hashable {
         ByteCountFormatter.string(fromByteCount: Int64(bytesIn), countStyle: .binary)
     }
 
+    var formattedOutRate: String {
+        Self.formatRate(bytesOutPerSec)
+    }
+
+    var formattedInRate: String {
+        Self.formatRate(bytesInPerSec)
+    }
+
+    static func formatRate(_ bytesPerSec: Double) -> String {
+        if bytesPerSec < 1 { return "0 B/s" }
+        let formatted = ByteCountFormatter.string(fromByteCount: Int64(bytesPerSec), countStyle: .binary)
+        return "\(formatted)/s"
+    }
+
     var remoteDisplay: String {
         if let host = remoteHostname, !host.isEmpty, host != remoteIP {
             return "\(host) (\(remoteIP):\(remotePort))"
         }
         return "\(remoteIP):\(remotePort)"
     }
+}
+
+struct TrafficSample: Identifiable {
+    let id = UUID()
+    let timestamp: Date
+    let uploadKBps: Double
+    let downloadKBps: Double
+}
+
+struct LeakTestReport: Equatable {
+    let testedAt: Date
+    let ipv4Address: String?
+    let ipv6Exposed: Bool
+    let ipv6Address: String?
+    let dnsServers: [String]
+    let dnsLeakWarning: Bool
+    let vpnActive: Bool
+    let summary: String
+}
+
+struct ThreatFeedSource: Identifiable, Codable, Equatable {
+    let id: String
+    let name: String
+    let url: String
+    var enabled: Bool
+    var lastSynced: Date?
+    var entryCount: Int
 }
 
 struct PublicIPInfo: Equatable {

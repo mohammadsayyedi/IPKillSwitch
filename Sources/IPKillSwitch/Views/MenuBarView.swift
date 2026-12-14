@@ -8,8 +8,13 @@ struct MenuBarView: View {
             HStack {
                 Image(systemName: appState.killSwitchActive ? "hand.raised.shield.fill" : "shield.checkered")
                     .foregroundColor(appState.killSwitchActive ? .red : .green)
-                Text(appState.killSwitchActive ? "Kill Switch ACTIVE" : "IPKillSwitch Active")
-                    .font(.headline)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(appState.killSwitchActive ? "Kill Switch ACTIVE" : "IPKillSwitch v2.0")
+                        .font(.headline)
+                    Text(appState.killSwitchActive ? appState.killSwitchMode.rawValue : appState.activeNetworkProfile.rawValue)
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
                 Spacer()
             }
 
@@ -31,6 +36,13 @@ struct MenuBarView: View {
                         .foregroundColor(appState.hasActiveVPN ? .green : .orange)
                 }
                 HStack {
+                    Text("Live Rate:")
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    Text("↑ \(NetworkConnection.formatRate(appState.currentUploadRateBps))  ↓ \(NetworkConnection.formatRate(appState.currentDownloadRateBps))")
+                        .font(.system(.caption2, design: .monospaced))
+                }
+                HStack {
                     Text("Active Threats:")
                         .foregroundColor(.secondary)
                     Spacer()
@@ -47,7 +59,7 @@ struct MenuBarView: View {
                 Task { await appState.setKillSwitch(enabled: !appState.killSwitchActive) }
             } label: {
                 Label(
-                    appState.killSwitchActive ? "Restore Network Access" : "Activate Kill Switch",
+                    appState.killSwitchActive ? "Restore Network Access" : "Activate Kill Switch (⌘⇧K)",
                     systemImage: appState.killSwitchActive ? "wifi" : "bolt.shield.fill"
                 )
                 .frame(maxWidth: .infinity)
@@ -55,11 +67,20 @@ struct MenuBarView: View {
             .buttonStyle(.borderedProminent)
             .tint(appState.killSwitchActive ? .green : .red)
 
-            Button("Open Main Window") {
-                NSApplication.shared.activate(ignoringOtherApps: true)
+            HStack(spacing: 8) {
+                Button("Open Window") {
+                    NSApplication.shared.activate(ignoringOtherApps: true)
+                }
+                .buttonStyle(.bordered)
+                .frame(maxWidth: .infinity)
+
+                Button("Leak Test") {
+                    appState.selectedTab = .killSwitch
+                    NSApplication.shared.activate(ignoringOtherApps: true)
+                    Task { await appState.runLeakTest() }
+                }
+                .buttonStyle(.bordered)
             }
-            .buttonStyle(.bordered)
-            .frame(maxWidth: .infinity)
 
             Divider()
 
@@ -70,6 +91,6 @@ struct MenuBarView: View {
             .foregroundColor(.secondary)
         }
         .padding(12)
-        .frame(width: 260)
+        .frame(width: 280)
     }
 }

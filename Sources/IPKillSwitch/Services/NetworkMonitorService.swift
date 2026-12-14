@@ -1,28 +1,80 @@
 import Foundation
 import Darwin
 
+struct ConnectionScanOutput {
+    let connections: [NetworkConnection]
+    let totalUploadRateBps: Double
+    let totalDownloadRateBps: Double
+}
+
 actor NetworkMonitorService {
     private let signatureInspector = SignatureInspector()
+    private let processForensics = ProcessForensics()
+
     private var dnsCache: [String: String] = [:]
     private var dnsInFlight: Set<String> = []
-    private var beaconTracker: [String: Int] = [:] // "\(pid)-\(remoteIP)" -> seen count
 
-    /// Scans active outbound TCP/UDP connections on macOS with process, bytes, signature, and threat analysis.
-    /// Designed to complete in < 1 second by parallelizing signature checks and resolving DNS asynchronously.
+    private var geoCache: [String: IPGeoInfo] = [:]
+    private var geoInFlight: Set<String> = []
+    private var geoRequestsCount = 0
+
+    // Tracks actual reconnection cycles (disappear -> reappear) for accurate beaconing
+    private var previousActiveBeaconKeys: Set<String> = []
+    private var beaconCycleCount: [String: Int] = [:] // "\(pid)-\(remoteIP)" -> reconnection cycles
+
+    // Tracks previous nettop cumulative bytes + timestamp per PID for real-time KB/s calculation
+    private var previousTrafficByPID: [Int32: (bytesIn: UInt64, bytesOut: UInt64, timestamp: Date)] = [:]
+
+    /// Scans active outbound TCP/UDP connections on macOS with process forensics, real-time rates,
+    /// code signatures, GeoIP, and threat analysis.
     func scanConnections(
         trustedProcesses: Set<String>,
+        appRules: [String: AppFirewallRule],
         threatFeedIPs: Set<String>,
         blockedIPs: Set<String>
-    ) async -> [NetworkConnection] {
+    ) async -> ConnectionScanOutput {
         async let lsofTask = ShellRunner.run("/usr/sbin/lsof", arguments: ["-i", "-n", "-P", "-F", "pcLnPT"], timeout: 5.0)
         async let nettopTask = fetchProcessTraffic()
+        async let psTask = processForensics.captureProcessTable()
 
         let lsofResult = await lsofTask
         let trafficByPID = await nettopTask
+        let psSnapshot = await psTask
+        let now = Date()
+
+        // Split exact IPs vs CIDRs once per scan for fast O(1) exact matching
+        let threatExact = threatFeedIPs.filter { !$0.contains("/") }
+        let threatCIDRs = Array(threatFeedIPs.filter { $0.contains("/") })
+        let blockedExact = blockedIPs.filter { !$0.contains("/") }
+        let blockedCIDRs = Array(blockedIPs.filter { $0.contains("/") })
+
+        // Compute per-PID real-time bytes/sec rates
+        var rateByPID: [Int32: (inBps: Double, outBps: Double)] = [:]
+        var totalInBps: Double = 0
+        var totalOutBps: Double = 0
+
+        for (pid, curr) in trafficByPID {
+            if let prev = previousTrafficByPID[pid] {
+                let dt = now.timeIntervalSince(prev.timestamp)
+                if dt > 0.2 {
+                    let deltaIn = curr.bytesIn >= prev.bytesIn ? Double(curr.bytesIn - prev.bytesIn) : 0
+                    let deltaOut = curr.bytesOut >= prev.bytesOut ? Double(curr.bytesOut - prev.bytesOut) : 0
+                    let inRate = deltaIn / dt
+                    let outRate = deltaOut / dt
+                    rateByPID[pid] = (inRate, outRate)
+                    totalInBps += inRate
+                    totalOutBps += outRate
+                }
+            }
+            previousTrafficByPID[pid] = (curr.bytesIn, curr.bytesOut, now)
+        }
+        // Prune dead PIDs from previousTrafficByPID
+        let activePIDs = Set(trafficByPID.keys)
+        previousTrafficByPID = previousTrafficByPID.filter { activePIDs.contains($0.key) }
 
         let rawEntries = parseLsofOutput(lsofResult.stdout)
 
-        // Deduplicate entries first
+        // Deduplicate entries
         var uniqueEntries: [RawLsofEntry] = []
         var seenIDs = Set<String>()
         for entry in rawEntries {
@@ -60,21 +112,41 @@ actor NetworkMonitorService {
             }
         }
 
+        // Inspect forensics per unique PID
+        var forensicsByPID: [Int32: ProcessForensicInfo] = [:]
+        for (pid, path) in pathByPID {
+            forensicsByPID[pid] = await processForensics.inspect(pid: pid, executablePath: path, snapshot: psSnapshot)
+        }
+
+        // Update accurate reconnection-cycle beacon tracker
+        var currentBeaconKeys = Set<String>()
+        for entry in uniqueEntries {
+            let key = "\(entry.pid)-\(entry.remoteIP)"
+            currentBeaconKeys.insert(key)
+            if !previousActiveBeaconKeys.contains(key) {
+                // New appearance (or re-appearance after closing) -> increment cycle count
+                beaconCycleCount[key] = (beaconCycleCount[key] ?? 0) + 1
+            }
+        }
+        previousActiveBeaconKeys = currentBeaconKeys
+
         var results: [NetworkConnection] = []
-        let now = Date()
 
         for entry in uniqueEntries {
             let connID = "\(entry.pid)-\(entry.proto)-\(entry.remoteIP):\(entry.remotePort)"
             let execPath = pathByPID[entry.pid] ?? entry.command
             let sigStatus = sigByPath[execPath] ?? .unknown
+            let forensics = forensicsByPID[entry.pid]
 
             let beaconKey = "\(entry.pid)-\(entry.remoteIP)"
-            let count = (beaconTracker[beaconKey] ?? 0) + 1
-            beaconTracker[beaconKey] = count
+            let cycles = beaconCycleCount[beaconKey] ?? 1
 
             let traffic = trafficByPID[entry.pid] ?? (bytesIn: 0, bytesOut: 0)
-            // Non-blocking cached DNS lookup; kicks off background resolution if uncached
+            let rates = rateByPID[entry.pid] ?? (inBps: 0, outBps: 0)
+
             let hostname = getCachedHostnameOrResolveAsync(ip: entry.remoteIP)
+            let geo = getCachedGeoOrResolveAsync(ip: entry.remoteIP)
+            let appRule = appRules[entry.command]
 
             let assessment = ThreatAnalyzer.analyze(
                 processName: entry.command,
@@ -85,11 +157,16 @@ actor NetworkMonitorService {
                 protocolType: entry.proto,
                 bytesOut: traffic.bytesOut,
                 bytesIn: traffic.bytesIn,
+                bytesOutPerSec: rates.outBps,
                 signatureStatus: sigStatus,
-                beaconCount: count,
+                forensics: forensics,
+                beaconCount: cycles,
                 trustedProcesses: trustedProcesses,
-                threatFeedIPs: threatFeedIPs,
-                blockedIPs: blockedIPs
+                appRule: appRule,
+                threatExactIPs: threatExact,
+                threatCIDRs: threatCIDRs,
+                blockedExactIPs: blockedExact,
+                blockedCIDRs: blockedCIDRs
             )
 
             let connection = NetworkConnection(
@@ -103,29 +180,41 @@ actor NetworkMonitorService {
                 remoteIP: entry.remoteIP,
                 remotePort: entry.remotePort,
                 remoteHostname: hostname,
+                remoteGeo: geo,
                 state: entry.state,
                 bytesOut: traffic.bytesOut,
                 bytesIn: traffic.bytesIn,
+                bytesOutPerSec: rates.outBps,
+                bytesInPerSec: rates.inBps,
                 signatureStatus: sigStatus,
+                forensics: forensics,
                 threatScore: assessment.score,
                 threatLevel: assessment.level,
                 threatReasons: assessment.reasons,
-                beaconCount: count,
+                beaconCount: cycles,
                 lastSeen: now
             )
             results.append(connection)
         }
 
-        // Sort highest threat first, then highest outbound bytes
-        return results.sorted {
+        let sorted = results.sorted {
             if $0.threatScore != $1.threatScore {
                 return $0.threatScore > $1.threatScore
+            }
+            if $0.bytesOutPerSec != $1.bytesOutPerSec {
+                return $0.bytesOutPerSec > $1.bytesOutPerSec
             }
             if $0.bytesOut != $1.bytesOut {
                 return $0.bytesOut > $1.bytesOut
             }
             return $0.processName.localizedCaseInsensitiveCompare($1.processName) == .orderedAscending
         }
+
+        return ConnectionScanOutput(
+            connections: sorted,
+            totalUploadRateBps: totalOutBps,
+            totalDownloadRateBps: totalInBps
+        )
     }
 
     private struct RawLsofEntry {
@@ -265,6 +354,46 @@ actor NetworkMonitorService {
     private func storeDNSResult(ip: String, hostname: String?) {
         dnsCache[ip] = hostname ?? ""
         dnsInFlight.remove(ip)
+    }
+
+    /// Lightweight rate-limited GeoIP/ASN lookup for external IPs (cached per IP).
+    private func getCachedGeoOrResolveAsync(ip: String) -> IPGeoInfo? {
+        if let cached = geoCache[ip] {
+            return cached.countryCode.isEmpty && cached.org.isEmpty ? nil : cached
+        }
+        if ThreatAnalyzer.isPrivateOrLocalIP(ip) { return nil }
+        // Cap automatic lookups per session to stay friendly with free GeoIP endpoints
+        guard geoRequestsCount < 60, !geoInFlight.contains(ip) else { return nil }
+        geoInFlight.insert(ip)
+        geoRequestsCount += 1
+
+        Task.detached(priority: .background) { [weak self] in
+            let info = await Self.fetchGeoIP(ip: ip)
+            await self?.storeGeoResult(ip: ip, info: info)
+        }
+        return nil
+    }
+
+    private func storeGeoResult(ip: String, info: IPGeoInfo?) {
+        geoCache[ip] = info ?? IPGeoInfo(ip: ip, countryCode: "", country: "", org: "")
+        geoInFlight.remove(ip)
+    }
+
+    nonisolated private static func fetchGeoIP(ip: String) async -> IPGeoInfo? {
+        guard let url = URL(string: "https://ipwho.is/\(ip)") else { return nil }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 3.0
+        guard let (data, response) = try? await URLSession.shared.data(for: req),
+              let http = response as? HTTPURLResponse, http.statusCode == 200,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (json["success"] as? Bool) == true else {
+            return nil
+        }
+        let cc = json["country_code"] as? String ?? ""
+        let country = json["country"] as? String ?? ""
+        let conn = json["connection"] as? [String: Any]
+        let org = (conn?["org"] as? String) ?? (conn?["isp"] as? String) ?? ""
+        return IPGeoInfo(ip: ip, countryCode: cc, country: country, org: org)
     }
 
     nonisolated private static func blockingReverseDNS(ip: String) -> String? {
