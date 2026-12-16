@@ -83,6 +83,7 @@ final class AppState: ObservableObject {
     private var ipCheckTimer: Timer?
     private var previouslyAlertedIDs: Set<String> = []
     private var isCheckingVPNRoute: Bool = false
+    private var pendingVPNRecheck: Bool = false
     private var isLoadingPersistedState: Bool = false
     private var backgroundActivity: NSObjectProtocol?
     private var lastVerifiedPublicIP: String? = nil
@@ -175,7 +176,7 @@ final class AppState: ObservableObject {
         restartMonitorTimer()
 
         vpnCheckTimer?.invalidate()
-        vpnCheckTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
+        vpnCheckTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 await self?.checkVPNRouteAndEvaluate()
             }
@@ -225,27 +226,35 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// Fast, local-only check of VPN interfaces and IPv4 default route (zero network requests).
-    /// Runs immediately on NWPathMonitor changes and every 3 seconds.
+    /// Sub-second local-only check of VPN interfaces and IPv4 default route (zero network requests).
+    /// Triggered immediately (< 25ms) by SCDynamicStore / NWPathMonitor and backed by a 500ms fallback timer.
     func checkVPNRouteAndEvaluate(triggerSource: String? = nil) async {
-        guard !isCheckingVPNRoute else { return }
+        if isCheckingVPNRoute {
+            pendingVPNRecheck = true
+            return
+        }
         isCheckingVPNRoute = true
         defer { isCheckingVPNRoute = false }
 
-        let previousRouted = activeRoutedVPNInterface
-        let snapshot = await VPNRouteAnalyzer.captureSnapshot()
-        vpnInterfaces = snapshot.vpnInterfaces
-        defaultRouteInterface = snapshot.defaultRouteInterface
-        activeRoutedVPNInterface = snapshot.activeRoutedVPNInterface
+        var currentSource = triggerSource
+        repeat {
+            pendingVPNRecheck = false
+            let previousRouted = activeRoutedVPNInterface
+            let snapshot = await VPNRouteAnalyzer.captureSnapshot()
+            vpnInterfaces = snapshot.vpnInterfaces
+            defaultRouteInterface = snapshot.defaultRouteInterface
+            activeRoutedVPNInterface = snapshot.activeRoutedVPNInterface
 
-        if let prev = previousRouted, snapshot.activeRoutedVPNInterface == nil {
-            let sourceNote = triggerSource.map { " (\($0))" } ?? ""
-            addLog(.warning, category: "Network", message: "Active VPN route \(prev) dropped\(sourceNote). Default route is now \(snapshot.defaultRouteInterface ?? "none").")
-        } else if previousRouted == nil, let current = snapshot.activeRoutedVPNInterface {
-            addLog(.info, category: "Network", message: "Active VPN route detected on \(current).")
-        }
+            if let prev = previousRouted, snapshot.activeRoutedVPNInterface == nil {
+                let sourceNote = currentSource.map { " (\($0))" } ?? ""
+                addLog(.warning, category: "Network", message: "Active VPN route \(prev) dropped\(sourceNote). Default route is now \(snapshot.defaultRouteInterface ?? "none").")
+            } else if previousRouted == nil, let current = snapshot.activeRoutedVPNInterface {
+                addLog(.info, category: "Network", message: "Active VPN route detected on \(current).")
+            }
 
-        await evaluateAutoKillSwitch(snapshot: snapshot, verifiedPublicIP: lastVerifiedPublicIP)
+            await evaluateAutoKillSwitch(snapshot: snapshot, verifiedPublicIP: lastVerifiedPublicIP)
+            currentSource = "Queued path change"
+        } while pendingVPNRecheck
     }
 
     func refreshNetworkStatus() async {

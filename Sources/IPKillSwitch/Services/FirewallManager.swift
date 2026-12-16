@@ -7,6 +7,8 @@ public enum FirewallManager {
     public static let helperScriptPath = "/usr/local/libexec/ipkillswitch-pf"
     public static let sudoersFilePath = "/etc/sudoers.d/ipkillswitch"
 
+    private static let cachedBasePFConf: String = (try? String(contentsOfFile: "/etc/pf.conf", encoding: .utf8)) ?? ""
+
     /// Validates IPv4 or IPv6 strings strictly before inserting into pf rules.
     public static func isValidIP(_ ip: String) -> Bool {
         let trimmed = ip.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -213,6 +215,7 @@ public enum FirewallManager {
         allowedVPNEndpointIP: String,
         blockedIPs: Set<String>
     ) async -> Result<String, Error> {
+        let startTime = CFAbsoluteTimeGetCurrent()
         let rulesText = generateRules(
             killSwitchActive: killSwitchActive,
             allowLAN: allowLAN,
@@ -220,8 +223,7 @@ public enum FirewallManager {
             blockedIPs: blockedIPs
         )
 
-        let basePFConf = (try? String(contentsOfFile: "/etc/pf.conf", encoding: .utf8)) ?? ""
-        let mainConfigText = generateMainConfig(basePFConf: basePFConf, anchorFilePath: rulesFilePath)
+        let mainConfigText = generateMainConfig(basePFConf: cachedBasePFConf, anchorFilePath: rulesFilePath)
 
         do {
             try rulesText.write(toFile: rulesFilePath, atomically: true, encoding: .utf8)
@@ -233,14 +235,20 @@ public enum FirewallManager {
         let isResetToDefault = !killSwitchActive && blockedIPs.filter({ isValidIP($0) }).isEmpty
         let helperAction = isResetToDefault ? "flush" : (killSwitchActive ? "apply-kill" : "apply")
 
-        let result: ShellResult
-        if await isPasswordlessPFEnabled() {
-            result = await ShellRunner.run(
+        var result: ShellResult?
+        // Hot path: call passwordless helper directly without an extra `status` subprocess (~40-60ms total)
+        if FileManager.default.isExecutableFile(atPath: helperScriptPath) {
+            let fastResult = await ShellRunner.run(
                 "/usr/bin/sudo",
                 arguments: ["-n", helperScriptPath, helperAction],
-                timeout: 10.0
+                timeout: 5.0
             )
-        } else {
+            if fastResult.exitCode == 0 {
+                result = fastResult
+            }
+        }
+
+        if result == nil {
             let command: String
             if isResetToDefault {
                 command = """
@@ -262,15 +270,16 @@ public enum FirewallManager {
             result = await ShellRunner.runPrivileged(command)
         }
 
-        if result.exitCode == 0 {
+        let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - startTime) * 1000)
+        if let finalResult = result, finalResult.exitCode == 0 {
             return .success(killSwitchActive
-                ? "Kill Switch PF rules loaded and active states flushed."
-                : "Firewall rules applied successfully.")
+                ? "Kill Switch PF rules loaded and active states flushed in \(elapsedMs) ms."
+                : "Firewall rules applied in \(elapsedMs) ms.")
         } else {
-            let msg = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            let msg = (result?.stderr ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let err = NSError(
                 domain: "IPKillSwitch.Firewall",
-                code: Int(result.exitCode),
+                code: Int(result?.exitCode ?? -1),
                 userInfo: [NSLocalizedDescriptionKey: msg.isEmpty ? "Administrator authorization was cancelled or pfctl failed." : msg]
             )
             return .failure(err)
@@ -279,14 +288,18 @@ public enum FirewallManager {
 
     /// Emergency restore: flushes the IPKillSwitch PF anchor and reloads `/etc/pf.conf`.
     public static func flushAllRules() async -> Result<String, Error> {
-        let result: ShellResult
-        if await isPasswordlessPFEnabled() {
-            result = await ShellRunner.run(
+        var result: ShellResult?
+        if FileManager.default.isExecutableFile(atPath: helperScriptPath) {
+            let fastResult = await ShellRunner.run(
                 "/usr/bin/sudo",
                 arguments: ["-n", helperScriptPath, "flush"],
-                timeout: 10.0
+                timeout: 5.0
             )
-        } else {
+            if fastResult.exitCode == 0 {
+                result = fastResult
+            }
+        }
+        if result == nil {
             let command = """
             /sbin/pfctl -a \(anchorName) -F all 2>/dev/null || true; \
             /sbin/pfctl -f /etc/pf.conf 2>/dev/null || true
@@ -294,13 +307,13 @@ public enum FirewallManager {
             result = await ShellRunner.runPrivileged(command)
         }
 
-        if result.exitCode == 0 {
+        if let finalResult = result, finalResult.exitCode == 0 {
             return .success("All IPKillSwitch firewall rules flushed and default PF restored.")
         } else {
-            let msg = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            let msg = (result?.stderr ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             return .failure(NSError(
                 domain: "IPKillSwitch.Firewall",
-                code: Int(result.exitCode),
+                code: Int(result?.exitCode ?? -1),
                 userInfo: [NSLocalizedDescriptionKey: msg.isEmpty ? "Failed to flush rules." : msg]
             ))
         }

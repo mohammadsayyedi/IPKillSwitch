@@ -299,9 +299,42 @@ struct IPKillSwitchTests {
         #expect(snapshot.defaultRouteInterface != nil)
     }
 
-    @Test("App version is bumped to 1.1.0 (build 2)")
+    @Test("Sub-second reaction budget: snapshot + evaluation + PF rule write completes in < 500ms")
+    func testSubSecondDetectionAndRuleGenerationLatency() async throws {
+        let start = CFAbsoluteTimeGetCurrent()
+        let snapshot = await VPNRouteAnalyzer.captureSnapshot()
+        _ = AutoKillSwitchEvaluator.evaluate(
+            autoProtectEnabled: true,
+            killSwitchActive: false,
+            requireActiveVPN: true,
+            routeSnapshot: snapshot,
+            trustedPublicIP: "",
+            verifiedPublicIP: nil
+        )
+        let rules = FirewallManager.generateRules(
+            killSwitchActive: true,
+            allowLAN: true,
+            allowedVPNEndpointIP: "",
+            blockedIPs: []
+        )
+        let tmpPath = "/tmp/ipkillswitch_latency_test_\(UUID().uuidString).pf.conf"
+        defer { try? FileManager.default.removeItem(atPath: tmpPath) }
+        try rules.write(toFile: tmpPath, atomically: true, encoding: .utf8)
+        let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
+        #expect(elapsedMs < 500.0, "Detection + rule generation took \(Int(elapsedMs)) ms (expected < 500ms)")
+    }
+
+    @Test("SCDynamicStore primary interface lookup completes in < 50ms")
+    func testSCDynamicStoreLookupLatency() {
+        let start = CFAbsoluteTimeGetCurrent()
+        _ = VPNRouteAnalyzer.readPrimaryIPv4Interface()
+        let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
+        #expect(elapsedMs < 50.0, "SCDynamicStore lookup took \(Int(elapsedMs)) ms (expected < 50ms)")
+    }
+
+    @Test("App version is bumped to 1.2.0 (build 3)")
     func testAppVersionBumped() {
-        #expect(AppVersion.current == "1.1.0")
-        #expect(AppVersion.build == "2")
+        #expect(AppVersion.current == "1.2.0")
+        #expect(AppVersion.build == "3")
     }
 }
