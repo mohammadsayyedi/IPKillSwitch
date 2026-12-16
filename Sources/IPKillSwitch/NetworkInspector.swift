@@ -12,6 +12,7 @@ struct LocalNetworkInfo: Equatable {
     var wifiDevice: String
     var vpnActive: Bool
     var vpnInterfaces: [String]
+    var activeVPNInterface: String?
     var systemProxy: SystemProxyInfo
 }
 
@@ -78,8 +79,12 @@ final class NetworkInspector {
             ?? "—"
 
         let vpnInterfaces = addresses.keys
-            .filter { $0.hasPrefix("utun") || $0.hasPrefix("ppp") || $0.hasPrefix("ipsec") || $0.hasPrefix("wg") }
+            .filter { VPNRouteAnalyzer.isVPNInterfaceName($0) }
             .sorted()
+
+        let routeSnapshot = VPNRouteAnalyzer.captureFastSnapshot(vpnInterfaces: vpnInterfaces)
+        let activeVPNInterface = routeSnapshot.activeRoutedVPNInterface
+        let vpnActive = routeSnapshot.hasActiveRoutedVPN
 
         let ssid = detectWiFiSSID(wifiDevice: wifiDevice)
         let proxyInfo = getSystemProxyInfo()
@@ -91,8 +96,9 @@ final class NetworkInspector {
             interfaceName: primaryInterface,
             wifiSSID: ssid,
             wifiDevice: wifiDevice,
-            vpnActive: !vpnInterfaces.isEmpty,
+            vpnActive: vpnActive,
             vpnInterfaces: vpnInterfaces,
+            activeVPNInterface: activeVPNInterface,
             systemProxy: proxyInfo
         )
     }

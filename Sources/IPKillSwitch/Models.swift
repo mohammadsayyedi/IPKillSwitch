@@ -264,6 +264,7 @@ struct NetworkSnapshot: Equatable {
     var interfaceName: String = "—"
     var vpnActive: Bool = false
     var vpnInterfaces: [String] = []
+    var activeVPNInterface: String? = nil
     var systemProxy: SystemProxyInfo = SystemProxyInfo()
     var isp: String = ""
     var country: String = ""

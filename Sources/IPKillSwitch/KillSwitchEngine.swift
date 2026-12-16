@@ -106,9 +106,11 @@ final class KillSwitchEngine {
             }
         }
 
-        // 3b. Flush DNS cache
+        // 3b. Flush DNS cache asynchronously so it never delays Kill Switch completion
         if settings.flushStatesAndDNS {
-            flushDNSCache()
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                self?.flushDNSCache()
+            }
             actions.append("Flushed active states & DNS cache")
         }
 
@@ -265,7 +267,7 @@ final class KillSwitchEngine {
 
     // MARK: - pf Firewall
 
-    private func blockWithFirewall(allowLAN: Bool, blockIPv6: Bool, flushStates: Bool) -> (success: Bool, error: String) {
+    static func generateBlockRules(allowLAN: Bool, blockIPv6: Bool) -> String {
         var rules = """
         # IPKillSwitch Emergency Block Rules
         set skip on lo0
@@ -285,6 +287,11 @@ final class KillSwitchEngine {
         block drop out all
         block drop in all
         """
+        return rules + "\n"
+    }
+
+    private func blockWithFirewall(allowLAN: Bool, blockIPv6: Bool, flushStates: Bool) -> (success: Bool, error: String) {
+        let rules = Self.generateBlockRules(allowLAN: allowLAN, blockIPv6: blockIPv6)
 
         do {
             try rules.write(toFile: rulesFilePath, atomically: true, encoding: .utf8)

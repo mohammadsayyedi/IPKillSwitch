@@ -78,10 +78,15 @@ final class AppCoordinator: ObservableObject {
     private var pingTotalProbes: Int = 0
     private var pingLostProbes: Int = 0
     private let pathMonitor = NWPathMonitor()
+    private let fastWatcher = FastNetworkEventWatcher()
     private let monitorQueue = DispatchQueue(label: "com.ipkillswitch.pathmonitor", qos: .userInitiated)
     private var pollingTask: Task<Void, Never>?
+    private var fastWatchTask: Task<Void, Never>?
     private var trafficTask: Task<Void, Never>?
     private var wakeObserver: NSObjectProtocol?
+    private var backgroundActivity: NSObjectProtocol?
+    private var isFastChecking = false
+    private var pendingFastRecheck = false
     private var currentWiFiDevice: String = "en0"
     private var hasRecordedInitial = false
     private var didAutoArm = false
@@ -142,7 +147,9 @@ final class AppCoordinator: ObservableObject {
 
     deinit {
         pathMonitor.cancel()
+        fastWatcher.stop()
         pollingTask?.cancel()
+        fastWatchTask?.cancel()
         trafficTask?.cancel()
         pingStabilityTask?.cancel()
         sitePingTask?.cancel()
@@ -151,17 +158,40 @@ final class AppCoordinator: ObservableObject {
         if let wakeObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
         }
+        if let backgroundActivity {
+            ProcessInfo.processInfo.endActivity(backgroundActivity)
+        }
     }
 
     // MARK: - Monitoring
 
     private func startMonitoring() {
-        pathMonitor.pathUpdateHandler = { [weak self] _ in
+        // Prevent macOS App Nap from throttling sub-second VPN disconnect monitoring in background
+        backgroundActivity = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiatedAllowingIdleSystemSleep, .suddenTerminationDisabled],
+            reason: "Sub-second VPN disconnect monitoring for IPKillSwitch"
+        )
+
+        // Real-time dual-layer watcher (SCDynamicStore + NWPathMonitor, 25ms debounce)
+        fastWatcher.start { [weak self] in
             Task { @MainActor [weak self] in
+                await self?.performFastVPNAndProxyCheck(triggerSource: "System network change")
                 await self?.performCheck(isManual: false, triggeredByPathChange: true)
             }
         }
-        pathMonitor.start(queue: monitorQueue)
+
+        // Sub-second (500ms) local-only watchdog while armed — zero HTTP, catches any silent route drop
+        fastWatchTask?.cancel()
+        fastWatchTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                if Task.isCancelled { break }
+                guard let self else { break }
+                if self.protectionState == .armed {
+                    await self.performFastVPNAndProxyCheck(triggerSource: "Sub-second watchdog")
+                }
+            }
+        }
 
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification,
@@ -169,6 +199,7 @@ final class AppCoordinator: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
+                await self?.performFastVPNAndProxyCheck(triggerSource: "System wake")
                 await self?.performCheck(isManual: false, triggeredByPathChange: true)
             }
         }
@@ -278,6 +309,61 @@ final class AppCoordinator: ObservableObject {
         }
     }
 
+    /// Ultra-fast (< 20ms) local-only VPN route & System Proxy check with zero HTTP or slow shell calls.
+    /// Ensures sub-second Kill Switch activation on VPN disconnect, stale utun route loss, or proxy drop.
+    func performFastVPNAndProxyCheck(triggerSource: String) async {
+        guard protectionState == .armed, let baseline = baselineSnapshot else { return }
+
+        if isFastChecking {
+            pendingFastRecheck = true
+            return
+        }
+        isFastChecking = true
+        defer { isFastChecking = false }
+
+        repeat {
+            pendingFastRecheck = false
+            guard protectionState == .armed else { return }
+
+            let (routeSnapshot, proxyInfo) = await Task.detached(priority: .high) { [inspector] in
+                let route = VPNRouteAnalyzer.captureFastSnapshot()
+                let proxy = inspector.getSystemProxyInfo()
+                return (route, proxy)
+            }.value
+
+            snapshot.vpnActive = routeSnapshot.hasActiveRoutedVPN
+            snapshot.vpnInterfaces = routeSnapshot.vpnInterfaces
+            snapshot.activeVPNInterface = routeSnapshot.activeRoutedVPNInterface
+            snapshot.systemProxy = proxyInfo
+
+            if settings.triggerOnVPNDrop,
+               VPNRouteAnalyzer.didVPNRouteDrop(
+                   baselineVPNActive: baseline.vpnActive,
+                   baselineActiveVPNInterface: baseline.activeVPNInterface,
+                   current: routeSnapshot
+               ) {
+                let prevIface = baseline.activeVPNInterface ?? baseline.vpnInterfaces.joined(separator: ", ")
+                let defRoute = routeSnapshot.defaultRouteInterface ?? "none"
+                let reason = l10n.t(
+                    "اتصال VPN قطع شد (\(prevIface) → مسیر فعلی: \(defRoute))",
+                    "VPN connection dropped (\(prevIface) → default route: \(defRoute))"
+                )
+                executeKillSwitch(reason: reason, eventType: .vpnDropped, previousPublicIP: snapshot.publicIP)
+                return
+            }
+
+            if settings.triggerOnSystemProxyChange,
+               baseline.systemProxy.signature != proxyInfo.signature {
+                let reason = l10n.t(
+                    "پروکسی سیستم تغییر کرد یا قطع شد (\(baseline.systemProxy.summary) → \(proxyInfo.summary))",
+                    "System Proxy changed/dropped (\(baseline.systemProxy.summary) → \(proxyInfo.summary))"
+                )
+                executeKillSwitch(reason: reason, eventType: .proxyChanged, previousPublicIP: snapshot.publicIP)
+                return
+            }
+        } while pendingFastRecheck
+    }
+
     func performCheck(isManual: Bool, triggeredByPathChange: Bool) async {
         // When triggered, only evaluate Smart Auto-Restore if enabled (unless manual refresh)
         if protectionState == .triggered && !isManual {
@@ -330,6 +416,7 @@ final class AppCoordinator: ObservableObject {
         }
         snapshot.vpnActive = localInfo.vpnActive
         snapshot.vpnInterfaces = localInfo.vpnInterfaces
+        snapshot.activeVPNInterface = localInfo.activeVPNInterface
         snapshot.systemProxy = localInfo.systemProxy
         snapshot.timestamp = Date()
 
@@ -491,12 +578,17 @@ final class AppCoordinator: ObservableObject {
         }
 
         if settings.triggerOnVPNDrop,
-           baseline.vpnActive && !current.vpnActive {
-            let reason = l10n.t(
-                "اتصال VPN قطع شد (\(baseline.vpnInterfaces.joined(separator: ", ")))",
-                "VPN connection dropped (\(baseline.vpnInterfaces.joined(separator: ", ")))"
-            )
-            return (reason, .vpnDropped)
+           baseline.vpnActive {
+            let routeLost = !current.vpnActive
+                || (baseline.activeVPNInterface != nil && current.activeVPNInterface != baseline.activeVPNInterface)
+            if routeLost {
+                let prevIface = baseline.activeVPNInterface ?? baseline.vpnInterfaces.joined(separator: ", ")
+                let reason = l10n.t(
+                    "اتصال VPN قطع شد (\(prevIface) → مسیر فعلی: \(current.interfaceName))",
+                    "VPN connection dropped (\(prevIface) → active interface: \(current.interfaceName))"
+                )
+                return (reason, .vpnDropped)
+            }
         }
 
         if settings.triggerOnSystemProxyChange,

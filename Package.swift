@@ -21,6 +21,11 @@ let package = Package(
                 .linkedFramework("UserNotifications"),
                 .linkedFramework("LocalAuthentication")
             ]
+        ),
+        .testTarget(
+            name: "IPKillSwitchTests",
+            dependencies: ["IPKillSwitch"],
+            path: "Tests/IPKillSwitchTests"
         )
     ]
 )
