@@ -304,7 +304,7 @@ actor NetworkMonitorService {
             let isUp = (flags & IFF_UP) != 0 && (flags & IFF_RUNNING) != 0
 
             if isUp,
-               (name.hasPrefix("utun") || name.hasPrefix("ipsec") || name.hasPrefix("ppp") || name.hasPrefix("wg")),
+               VPNRouteAnalyzer.isVPNInterfaceName(name),
                let addr = current.pointee.ifa_addr {
                 let family = addr.pointee.sa_family
                 if family == UInt8(AF_INET) {

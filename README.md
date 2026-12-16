@@ -6,9 +6,9 @@ A native macOS SwiftUI **Network Kill Switch** and **Outbound Threat / Trojan & 
 
 1. **Kill Switch & Network Guard (`Kill Switch` tab)**
    - Live Public IP, Geolocation, and ISP monitoring.
-   - Automatic VPN interface detection (`utun*`, `ipsec*`, `ppp*`, `wg*`).
-   - One-click **Activate Kill Switch** / **Restore Network** powered by macOS Packet Filter (`pfctl`) using an isolated anchor (`com.ipkillswitch`).
-   - **Auto-Protect**: automatically triggers the Kill Switch when your VPN drops or your public IP changes unexpectedly.
+   - Real-time VPN tunnel & default-route monitoring (`NWPathMonitor` + IPv4 routing table verification for full-tunnel and `0/1` + `128.0/1` split-default VPNs on `utun*`, `ipsec*`, `ppp*`, `wg*`, `tun*`, `tap*`).
+   - One-click **Activate Kill Switch** / **Restore Network** powered by macOS Packet Filter (`pfctl`) with an attached `com.ipkillswitch` anchor (preserving `com.apple/*`) and immediate state flushing (`pfctl -F states`).
+   - **Auto-Protect** + optional **Instant Passwordless PF Helper** (`/usr/local/libexec/ipkillswitch-pf` + scoped `/etc/sudoers.d/ipkillswitch`) so the Kill Switch triggers immediately when your VPN drops without waiting for an interactive password dialog.
    - Optional **Allow LAN** and **Allowed VPN Server IP** exceptions + **Emergency Flush PF** button.
 
 2. **Outbound Threat & Trojan/Bot Monitor (`Threat Monitor` tab)**

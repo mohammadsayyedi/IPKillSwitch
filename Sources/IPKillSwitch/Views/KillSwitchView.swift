@@ -155,17 +155,39 @@ struct KillSwitchView: View {
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                         } else {
+                            if !appState.hasActiveVPN {
+                                Text("VPN Route Inactive")
+                                    .font(.subheadline.bold())
+                                    .foregroundColor(.orange)
+                                Text("Default route is \(appState.defaultRouteInterface ?? "unknown") — tunnel is not carrying internet traffic.")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
                             ForEach(appState.vpnInterfaces) { iface in
+                                let isRouting = appState.activeRoutedVPNInterface == iface.name
                                 HStack {
                                     Text(iface.name)
                                         .font(.system(.body, design: .monospaced).bold())
-                                        .foregroundColor(.green)
+                                        .foregroundColor(isRouting ? .green : .secondary)
+                                    Text(isRouting ? "ROUTING" : "IDLE")
+                                        .font(.caption2.bold())
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background((isRouting ? Color.green : Color.orange).opacity(0.16))
+                                        .foregroundColor(isRouting ? .green : .orange)
+                                        .clipShape(Capsule())
                                     Spacer()
                                     Text(iface.address)
                                         .font(.system(.subheadline, design: .monospaced))
                                         .foregroundColor(.secondary)
                                 }
                             }
+                        }
+
+                        if let defRoute = appState.defaultRouteInterface {
+                            Text("Default Route: \(defRoute)")
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -190,7 +212,51 @@ struct KillSwitchView: View {
 
                     Divider()
 
-                    Toggle("Require Active VPN Interface (utun / ipsec / wg)", isOn: $appState.requireActiveVPN)
+                    // Instant Passwordless Auto-Trigger Helper Status
+                    HStack(spacing: 12) {
+                        Image(systemName: appState.passwordlessPFEnabled ? "bolt.shield.fill" : "exclamationmark.lock.fill")
+                            .foregroundColor(appState.passwordlessPFEnabled ? .green : .orange)
+                            .font(.title3)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(appState.passwordlessPFEnabled
+                                 ? "Instant Auto-Trigger Ready (Passwordless PF Helper)"
+                                 : "Admin Password Required on Auto-Trigger")
+                                .font(.subheadline.weight(.medium))
+                            Text(appState.passwordlessPFEnabled
+                                 ? "Kill Switch activates immediately on VPN disconnect without waiting for a password dialog."
+                                 : "Install the scoped PF helper once so Kill Switch triggers instantly when your VPN drops.")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                        Spacer()
+                        if appState.passwordlessPFEnabled {
+                            Button("Remove Helper") {
+                                Task { await appState.uninstallPasswordlessHelper() }
+                            }
+                            .controlSize(.small)
+                            .disabled(appState.isConfiguringHelper)
+                        } else {
+                            Button {
+                                Task { await appState.installPasswordlessHelper() }
+                            } label: {
+                                if appState.isConfiguringHelper {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Text("Enable Instant Trigger")
+                                }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.orange)
+                            .controlSize(.small)
+                            .disabled(appState.isConfiguringHelper)
+                        }
+                    }
+                    .padding(10)
+                    .background(RoundedRectangle(cornerRadius: 8).fill((appState.passwordlessPFEnabled ? Color.green : Color.orange).opacity(0.10)))
+
+                    Divider()
+
+                    Toggle("Require Active Routed VPN Interface (utun / ipsec / wg)", isOn: $appState.requireActiveVPN)
                         .disabled(!appState.autoProtectEnabled)
 
                     Toggle("Allow Local Network (LAN: 192.168.x.x, 10.x.x.x) while Kill Switch is active", isOn: $appState.allowLAN)

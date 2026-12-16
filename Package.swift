@@ -13,6 +13,11 @@ let package = Package(
         .executableTarget(
             name: "IPKillSwitch",
             path: "Sources/IPKillSwitch"
+        ),
+        .testTarget(
+            name: "IPKillSwitchTests",
+            dependencies: ["IPKillSwitch"],
+            path: "Tests/IPKillSwitchTests"
         )
     ]
 )

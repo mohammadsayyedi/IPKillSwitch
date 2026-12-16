@@ -132,10 +132,21 @@ struct PublicIPInfo: Equatable {
     }
 }
 
-struct VPNInterfaceInfo: Identifiable, Equatable {
-    let id: String // interface name e.g. utun3
-    let name: String
-    let address: String
+public enum AppVersion {
+    public static let current = "1.1.0"
+    public static let build = "2"
+}
+
+public struct VPNInterfaceInfo: Identifiable, Equatable, Sendable {
+    public let id: String // interface name e.g. utun3
+    public let name: String
+    public let address: String
+
+    public init(id: String, name: String, address: String) {
+        self.id = id
+        self.name = name
+        self.address = address
+    }
 }
 
 enum LogSeverity: String, CaseIterable, Codable {

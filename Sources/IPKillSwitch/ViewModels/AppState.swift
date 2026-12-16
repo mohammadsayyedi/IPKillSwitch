@@ -11,12 +11,24 @@ final class AppState: ObservableObject {
     @Published var killSwitchActive: Bool = false
     @Published var isApplyingFirewall: Bool = false
     @Published var lastFirewallMessage: String? = nil
+    @Published var passwordlessPFEnabled: Bool = false
+    @Published var isConfiguringHelper: Bool = false
 
     @Published var autoProtectEnabled: Bool = false {
-        didSet { UserDefaults.standard.set(autoProtectEnabled, forKey: "autoProtectEnabled") }
+        didSet {
+            UserDefaults.standard.set(autoProtectEnabled, forKey: "autoProtectEnabled")
+            if autoProtectEnabled && !oldValue && !isLoadingPersistedState {
+                Task { await checkVPNRouteAndEvaluate() }
+            }
+        }
     }
     @Published var requireActiveVPN: Bool = true {
-        didSet { UserDefaults.standard.set(requireActiveVPN, forKey: "requireActiveVPN") }
+        didSet {
+            UserDefaults.standard.set(requireActiveVPN, forKey: "requireActiveVPN")
+            if requireActiveVPN && !oldValue && autoProtectEnabled && !isLoadingPersistedState {
+                Task { await checkVPNRouteAndEvaluate() }
+            }
+        }
     }
     @Published var allowLAN: Bool = true {
         didSet { UserDefaults.standard.set(allowLAN, forKey: "allowLAN") }
@@ -30,6 +42,8 @@ final class AppState: ObservableObject {
 
     @Published var publicIPInfo: PublicIPInfo? = nil
     @Published var vpnInterfaces: [VPNInterfaceInfo] = []
+    @Published var defaultRouteInterface: String? = nil
+    @Published var activeRoutedVPNInterface: String? = nil
     @Published var isCheckingIP: Bool = false
     @Published var lastIPCheckDate: Date? = nil
     @Published var ipCheckError: String? = nil
@@ -63,9 +77,15 @@ final class AppState: ObservableObject {
     @Published var logs: [SecurityLogEntry] = []
 
     private let monitorService = NetworkMonitorService()
+    private let pathWatcher = NetworkPathWatcher()
     private var monitorTimer: Timer?
+    private var vpnCheckTimer: Timer?
     private var ipCheckTimer: Timer?
     private var previouslyAlertedIDs: Set<String> = []
+    private var isCheckingVPNRoute: Bool = false
+    private var isLoadingPersistedState: Bool = false
+    private var backgroundActivity: NSObjectProtocol?
+    private var lastVerifiedPublicIP: String? = nil
 
     // Computed KPIs
     var suspiciousCount: Int {
@@ -94,7 +114,7 @@ final class AppState: ObservableObject {
     }
 
     var hasActiveVPN: Bool {
-        !vpnInterfaces.isEmpty
+        activeRoutedVPNInterface != nil
     }
 
     var generatedPFRules: String {
@@ -108,15 +128,23 @@ final class AppState: ObservableObject {
 
     init() {
         loadPersistedState()
-        addLog(.info, category: "System", message: "IPKillSwitch & Threat Monitor started.")
+        backgroundActivity = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiatedAllowingIdleSystemSleep, .suddenTerminationDisabled],
+            reason: "Monitoring VPN tunnel and routing table for IPKillSwitch"
+        )
+        addLog(.info, category: "System", message: "IPKillSwitch v\(AppVersion.current) & Threat Monitor started.")
         startTimers()
+        startNetworkPathWatcher()
         Task {
+            passwordlessPFEnabled = await FirewallManager.isPasswordlessPFEnabled()
             await refreshNetworkStatus()
             await performConnectionScan()
         }
     }
 
     private func loadPersistedState() {
+        isLoadingPersistedState = true
+        defer { isLoadingPersistedState = false }
         let ud = UserDefaults.standard
         autoProtectEnabled = ud.bool(forKey: "autoProtectEnabled")
         if ud.object(forKey: "requireActiveVPN") != nil {
@@ -145,10 +173,32 @@ final class AppState: ObservableObject {
 
     private func startTimers() {
         restartMonitorTimer()
+
+        vpnCheckTimer?.invalidate()
+        vpnCheckTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                await self?.checkVPNRouteAndEvaluate()
+            }
+        }
+        if let vpnCheckTimer {
+            RunLoop.main.add(vpnCheckTimer, forMode: .common)
+        }
+
         ipCheckTimer?.invalidate()
         ipCheckTimer = Timer.scheduledTimer(withTimeInterval: 15.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 await self?.refreshNetworkStatus()
+            }
+        }
+        if let ipCheckTimer {
+            RunLoop.main.add(ipCheckTimer, forMode: .common)
+        }
+    }
+
+    private func startNetworkPathWatcher() {
+        pathWatcher.start { [weak self] in
+            Task { @MainActor in
+                await self?.checkVPNRouteAndEvaluate(triggerSource: "Network path change")
             }
         }
     }
@@ -175,9 +225,34 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// Fast, local-only check of VPN interfaces and IPv4 default route (zero network requests).
+    /// Runs immediately on NWPathMonitor changes and every 3 seconds.
+    func checkVPNRouteAndEvaluate(triggerSource: String? = nil) async {
+        guard !isCheckingVPNRoute else { return }
+        isCheckingVPNRoute = true
+        defer { isCheckingVPNRoute = false }
+
+        let previousRouted = activeRoutedVPNInterface
+        let snapshot = await VPNRouteAnalyzer.captureSnapshot()
+        vpnInterfaces = snapshot.vpnInterfaces
+        defaultRouteInterface = snapshot.defaultRouteInterface
+        activeRoutedVPNInterface = snapshot.activeRoutedVPNInterface
+
+        if let prev = previousRouted, snapshot.activeRoutedVPNInterface == nil {
+            let sourceNote = triggerSource.map { " (\($0))" } ?? ""
+            addLog(.warning, category: "Network", message: "Active VPN route \(prev) dropped\(sourceNote). Default route is now \(snapshot.defaultRouteInterface ?? "none").")
+        } else if previousRouted == nil, let current = snapshot.activeRoutedVPNInterface {
+            addLog(.info, category: "Network", message: "Active VPN route detected on \(current).")
+        }
+
+        await evaluateAutoKillSwitch(snapshot: snapshot, verifiedPublicIP: lastVerifiedPublicIP)
+    }
+
     func refreshNetworkStatus() async {
+        // Always evaluate VPN tunnel & route drop FIRST — never wait on HTTP IP timeouts
+        await checkVPNRouteAndEvaluate()
+
         guard !isCheckingIP else { return }
-        vpnInterfaces = NetworkMonitorService.detectVPNInterfaces()
         isCheckingIP = true
         ipCheckError = nil
         defer {
@@ -190,29 +265,73 @@ final class AppState: ObservableObject {
         if let info = ipInfo {
             let previousIP = publicIPInfo?.ip
             publicIPInfo = info
+            lastVerifiedPublicIP = info.ip
             if let prev = previousIP, prev != info.ip {
                 addLog(.warning, category: "Network", message: "Public IP changed from \(prev) to \(info.ip) (\(info.locationSummary)).")
             }
         } else {
+            lastVerifiedPublicIP = nil
             ipCheckError = killSwitchActive ? "Blocked by Kill Switch" : "Could not reach IP lookup servers"
         }
 
-        await evaluateAutoKillSwitch()
+        let snapshot = await VPNRouteAnalyzer.captureSnapshot()
+        vpnInterfaces = snapshot.vpnInterfaces
+        defaultRouteInterface = snapshot.defaultRouteInterface
+        activeRoutedVPNInterface = snapshot.activeRoutedVPNInterface
+        await evaluateAutoKillSwitch(snapshot: snapshot, verifiedPublicIP: lastVerifiedPublicIP)
     }
 
-    private func evaluateAutoKillSwitch() async {
-        guard autoProtectEnabled, !killSwitchActive else { return }
+    private func evaluateAutoKillSwitch(snapshot: VPNRouteSnapshot, verifiedPublicIP: String?) async {
+        let decision = AutoKillSwitchEvaluator.evaluate(
+            autoProtectEnabled: autoProtectEnabled,
+            killSwitchActive: killSwitchActive,
+            requireActiveVPN: requireActiveVPN,
+            routeSnapshot: snapshot,
+            trustedPublicIP: trustedPublicIP,
+            verifiedPublicIP: verifiedPublicIP
+        )
 
-        if requireActiveVPN && !hasActiveVPN {
-            addLog(.alert, category: "Kill Switch", message: "VPN tunnel dropped! Auto-triggering Kill Switch.")
-            await setKillSwitch(enabled: true)
+        switch decision {
+        case .noAction:
             return
-        }
-
-        let expectedIP = trustedPublicIP.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !expectedIP.isEmpty, let currentIP = publicIPInfo?.ip, currentIP != expectedIP {
-            addLog(.alert, category: "Kill Switch", message: "Public IP (\(currentIP)) does not match trusted IP (\(expectedIP)). Auto-triggering Kill Switch.")
+        case .trigger(let reason):
+            addLog(.alert, category: "Kill Switch", message: reason)
+            NSSound.beep()
             await setKillSwitch(enabled: true)
+        }
+    }
+
+    func installPasswordlessHelper() async {
+        guard !isConfiguringHelper else { return }
+        isConfiguringHelper = true
+        defer { isConfiguringHelper = false }
+
+        let result = await FirewallManager.installPasswordlessHelper()
+        switch result {
+        case .success(let msg):
+            passwordlessPFEnabled = await FirewallManager.isPasswordlessPFEnabled()
+            lastFirewallMessage = msg
+            addLog(.info, category: "Firewall", message: msg)
+        case .failure(let error):
+            lastFirewallMessage = error.localizedDescription
+            addLog(.warning, category: "Firewall", message: "Passwordless helper setup failed: \(error.localizedDescription)")
+        }
+    }
+
+    func uninstallPasswordlessHelper() async {
+        guard !isConfiguringHelper else { return }
+        isConfiguringHelper = true
+        defer { isConfiguringHelper = false }
+
+        let result = await FirewallManager.uninstallPasswordlessHelper()
+        switch result {
+        case .success(let msg):
+            passwordlessPFEnabled = await FirewallManager.isPasswordlessPFEnabled()
+            lastFirewallMessage = msg
+            addLog(.info, category: "Firewall", message: msg)
+        case .failure(let error):
+            lastFirewallMessage = error.localizedDescription
+            addLog(.warning, category: "Firewall", message: "Passwordless helper removal failed: \(error.localizedDescription)")
         }
     }
 

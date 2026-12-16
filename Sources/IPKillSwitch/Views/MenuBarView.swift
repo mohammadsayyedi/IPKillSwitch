@@ -27,7 +27,7 @@ struct MenuBarView: View {
                     Text("VPN Status:")
                         .foregroundColor(.secondary)
                     Spacer()
-                    Text(appState.hasActiveVPN ? "Connected (\(appState.vpnInterfaces.first?.name ?? ""))" : "Disconnected")
+                    Text(appState.hasActiveVPN ? "Connected (\(appState.activeRoutedVPNInterface ?? ""))" : "Disconnected")
                         .foregroundColor(appState.hasActiveVPN ? .green : .orange)
                 }
                 HStack {
@@ -63,11 +63,17 @@ struct MenuBarView: View {
 
             Divider()
 
-            Button("Quit IPKillSwitch") {
-                NSApplication.shared.terminate(nil)
+            HStack {
+                Button("Quit IPKillSwitch") {
+                    NSApplication.shared.terminate(nil)
+                }
+                .buttonStyle(.link)
+                .foregroundColor(.secondary)
+                Spacer()
+                Text("v\(AppVersion.current)")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
             }
-            .buttonStyle(.link)
-            .foregroundColor(.secondary)
         }
         .padding(12)
         .frame(width: 260)
