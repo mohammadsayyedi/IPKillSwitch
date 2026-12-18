@@ -6,6 +6,7 @@ import Darwin
 
 enum ServiceBlockCategory: String, CaseIterable, Identifiable, Codable {
     case ai = "ai"
+    case aiAgents = "ai_agents"
     case gaming = "gaming"
 
     var id: String { rawValue }
@@ -13,6 +14,7 @@ enum ServiceBlockCategory: String, CaseIterable, Identifiable, Codable {
     func title(l10n: L10n) -> String {
         switch self {
         case .ai: return l10n.t("سرویس‌های هوش مصنوعی", "AI Services")
+        case .aiAgents: return l10n.t("ایجنت‌های هوش مصنوعی", "AI Agents")
         case .gaming: return l10n.t("شرکت‌های بازی‌سازی", "Gaming Companies")
         }
     }
@@ -20,6 +22,7 @@ enum ServiceBlockCategory: String, CaseIterable, Identifiable, Codable {
     var icon: String {
         switch self {
         case .ai: return "cpu.fill"
+        case .aiAgents: return "brain"
         case .gaming: return "gamecontroller.fill"
         }
     }
@@ -45,7 +48,7 @@ struct ServiceBlockProfile: Identifiable, Hashable {
 enum ServiceBlockCatalog {
     static let googleAIProfileID = "google_ai"
 
-    static let allProfiles: [ServiceBlockProfile] = aiProfiles + gamingProfiles
+    static let allProfiles: [ServiceBlockProfile] = aiProfiles + aiAgentProfiles + gamingProfiles
 
     static let aiProfiles: [ServiceBlockProfile] = [
         ServiceBlockProfile(
@@ -116,7 +119,7 @@ enum ServiceBlockCatalog {
             sharedCIDRWarningFA: nil,
             sharedCIDRWarningEN: nil,
             usesSharedCDN: false,
-            officialFeedURLs: []
+            officialFeedURLs: ["https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS399358"]
         ),
         ServiceBlockProfile(
             id: "openai_chatgpt",
@@ -150,7 +153,9 @@ enum ServiceBlockCatalog {
             usesSharedCDN: true,
             officialFeedURLs: [
                 "https://openai.com/chatgpt-connectors.json",
-                "https://openai.com/gptbot.json"
+                "https://openai.com/gptbot.json",
+                "https://openai.com/chatgpt-user.json",
+                "https://openai.com/searchbot.json"
             ]
         ),
         ServiceBlockProfile(
@@ -235,7 +240,7 @@ enum ServiceBlockCatalog {
             sharedCIDRWarningFA: nil,
             sharedCIDRWarningEN: nil,
             usesSharedCDN: true,
-            officialFeedURLs: []
+            officialFeedURLs: ["https://api.github.com/meta"]
         ),
         ServiceBlockProfile(
             id: "meta_ai",
@@ -314,6 +319,128 @@ enum ServiceBlockCatalog {
         )
     ]
 
+    static let aiAgentProfiles: [ServiceBlockProfile] = [
+        ServiceBlockProfile(
+            id: "ai_agents_autonomous",
+            name: "Autonomous AI Agents (Devin, Manus, OpenHands)",
+            subtitleFA: "ایجنت‌های خودمختار Devin (Cognition)، Manus AI، OpenHands، Factory و Dust",
+            subtitleEN: "Devin (Cognition), Manus AI, OpenHands, Factory AI, Dust & Relevance AI",
+            category: .aiAgents,
+            icon: "brain",
+            domains: [
+                "devin.ai", "app.devin.ai", "api.devin.ai", "cognition.ai",
+                "manus.im", "manus.ai", "app.manus.im", "api.manus.im",
+                "all-hands.dev", "app.all-hands.dev", "openhands.dev",
+                "factory.ai", "app.factory.ai", "api.factory.ai",
+                "dust.tt", "app.dust.tt",
+                "relevanceai.com", "api.relevanceai.com"
+            ],
+            cidrRanges: [],
+            sharedCIDRWarningFA: nil,
+            sharedCIDRWarningEN: nil,
+            usesSharedCDN: true,
+            officialFeedURLs: []
+        ),
+        ServiceBlockProfile(
+            id: "ai_agents_coding_cli",
+            name: "AI Coding Agents & CLIs (Claude Code, Codex, Cline)",
+            subtitleFA: "کلاد کد، OpenAI Codex، Cline، Roo Code، Aider، Amp، Kiro، Zed AI و Jules",
+            subtitleEN: "Claude Code, OpenAI Codex, Cline, Roo Code, Aider, Amp, Kiro, Zed AI & Jules",
+            category: .aiAgents,
+            icon: "terminal.fill",
+            domains: [
+                "code.claude.com", "mcp.anthropic.com",
+                "codex.openai.com",
+                "cline.bot", "api.cline.bot",
+                "roocode.com",
+                "ampcode.com", "sourcegraph.com", "api.sourcegraph.com",
+                "kilocode.ai", "opencode.ai", "aider.chat",
+                "kiro.dev",
+                "zed.dev", "cloud.zed.dev",
+                "continue.dev", "api.continue.dev",
+                "jules.google.com", "antigravity.google", "idx.google.com"
+            ],
+            cidrRanges: [],
+            sharedCIDRWarningFA: nil,
+            sharedCIDRWarningEN: nil,
+            usesSharedCDN: true,
+            officialFeedURLs: []
+        ),
+        ServiceBlockProfile(
+            id: "ai_agents_app_builders",
+            name: "AI App & Web Agents (Replit, v0, Bolt, Lovable)",
+            subtitleFA: "ایجنت‌های ساخت اپلیکیشن Replit Agent، Vercel v0، Bolt.new، Lovable و Firebase Studio",
+            subtitleEN: "Replit Agent, Vercel v0, Bolt.new, Lovable & Firebase Studio",
+            category: .aiAgents,
+            icon: "hammer.circle.fill",
+            domains: [
+                "replit.com", "replit.dev", "agent.replit.com",
+                "v0.dev", "v0.app", "api.v0.dev",
+                "bolt.new", "stackblitz.com",
+                "lovable.dev", "api.lovable.dev",
+                "studio.firebase.google.com",
+                "emergent.sh", "same.new"
+            ],
+            cidrRanges: [],
+            sharedCIDRWarningFA: nil,
+            sharedCIDRWarningEN: nil,
+            usesSharedCDN: true,
+            officialFeedURLs: []
+        ),
+        ServiceBlockProfile(
+            id: "ai_agents_cloud_tooling",
+            name: "AI Agent Cloud & Tooling (LangSmith, CrewAI, E2B)",
+            subtitleFA: "زیرساخت ایجنت‌ها: LangSmith، CrewAI، Dify، Composio، E2B، Browser-Use، Firecrawl، Tavily",
+            subtitleEN: "LangSmith, CrewAI, Dify, Composio, E2B Sandboxes, Browser-Use, Firecrawl & Tavily",
+            category: .aiAgents,
+            icon: "point.3.connected.trianglepath.dotted",
+            domains: [
+                "langchain.com", "smith.langchain.com", "api.smith.langchain.com",
+                "crewai.com", "app.crewai.com",
+                "dify.ai", "cloud.dify.ai",
+                "composio.dev", "backend.composio.dev",
+                "e2b.dev", "api.e2b.dev",
+                "browser-use.com", "cloud.browser-use.com",
+                "firecrawl.dev", "api.firecrawl.dev",
+                "tavily.com", "api.tavily.com",
+                "exa.ai", "api.exa.ai",
+                "mem0.ai", "api.mem0.ai"
+            ],
+            cidrRanges: [],
+            sharedCIDRWarningFA: nil,
+            sharedCIDRWarningEN: nil,
+            usesSharedCDN: true,
+            officialFeedURLs: []
+        ),
+        ServiceBlockProfile(
+            id: "ai_agents_web_crawlers",
+            name: "AI Web Agents & Crawlers (GPTBot, Perplexity, Mistral)",
+            subtitleFA: "ایجنت‌ها و خزنده‌های وب رسمی OpenAI، Perplexity و Mistral با آپدیت خودکار رنج IP",
+            subtitleEN: "Official AI Web Agents & Bots (OpenAI, Perplexity, Mistral) with Auto-Updating IPs",
+            category: .aiAgents,
+            icon: "ant.circle.fill",
+            domains: [
+                "operator.chatgpt.com",
+                "chatgpt.com",
+                "perplexity.ai",
+                "mistral.ai",
+                "anthropic.com"
+            ],
+            cidrRanges: [],
+            sharedCIDRWarningFA: nil,
+            sharedCIDRWarningEN: nil,
+            usesSharedCDN: false,
+            officialFeedURLs: [
+                "https://openai.com/gptbot.json",
+                "https://openai.com/chatgpt-user.json",
+                "https://openai.com/searchbot.json",
+                "https://www.perplexity.ai/perplexitybot.json",
+                "https://www.perplexity.ai/perplexity-user.json",
+                "https://mistral.ai/mistralai-user-ips.json"
+            ]
+        )
+    ]
+
     static let gamingProfiles: [ServiceBlockProfile] = [
         ServiceBlockProfile(
             id: "valve_steam",
@@ -334,7 +461,7 @@ enum ServiceBlockCatalog {
             sharedCIDRWarningFA: nil,
             sharedCIDRWarningEN: nil,
             usesSharedCDN: false,
-            officialFeedURLs: []
+            officialFeedURLs: ["https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS32590"]
         ),
         ServiceBlockProfile(
             id: "riot_games",
@@ -351,7 +478,7 @@ enum ServiceBlockCatalog {
             sharedCIDRWarningFA: nil,
             sharedCIDRWarningEN: nil,
             usesSharedCDN: false,
-            officialFeedURLs: []
+            officialFeedURLs: ["https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS6507"]
         ),
         ServiceBlockProfile(
             id: "epic_games",
@@ -387,7 +514,7 @@ enum ServiceBlockCatalog {
             sharedCIDRWarningFA: nil,
             sharedCIDRWarningEN: nil,
             usesSharedCDN: false,
-            officialFeedURLs: []
+            officialFeedURLs: ["https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS57976"]
         ),
         ServiceBlockProfile(
             id: "roblox",
@@ -401,7 +528,7 @@ enum ServiceBlockCatalog {
             sharedCIDRWarningFA: nil,
             sharedCIDRWarningEN: nil,
             usesSharedCDN: false,
-            officialFeedURLs: []
+            officialFeedURLs: ["https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS22697"]
         ),
         ServiceBlockProfile(
             id: "electronic_arts",
@@ -415,7 +542,7 @@ enum ServiceBlockCatalog {
             sharedCIDRWarningFA: nil,
             sharedCIDRWarningEN: nil,
             usesSharedCDN: true,
-            officialFeedURLs: []
+            officialFeedURLs: ["https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS36561"]
         ),
         ServiceBlockProfile(
             id: "ubisoft",
@@ -688,11 +815,122 @@ enum HostsBlockerHelper {
     }
 }
 
+// MARK: - Automatic Company IP Feed Parser
+
+enum CompanyIPFeedParser {
+    /// Ensures an IP or CIDR is a valid, public, non-overly-broad range safe for pf blocking.
+    static func isSafePublicCIDR(_ entry: String) -> Bool {
+        let trimmed = entry.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard HostsBlockerHelper.isValidIPOrCIDR(trimmed) else { return false }
+
+        let parts = trimmed.split(separator: "/", omittingEmptySubsequences: false)
+        let ipPart = String(parts[0])
+        if ipPart == "0.0.0.0" || ipPart == "::" || ipPart == "::1" || ThreatScannerService.isPrivateOrLocalIP(ipPart) {
+            return false
+        }
+
+        // Strict IPv4 public range & prefix safety check
+        var sin = sockaddr_in()
+        if ipPart.withCString({ inet_pton(AF_INET, $0, &sin.sin_addr) }) == 1 {
+            let octets = ipPart.split(separator: ".").compactMap { Int($0) }
+            guard octets.count == 4 else { return false }
+            if octets[0] == 0 || octets[0] == 10 || octets[0] == 127 || octets[0] >= 224 { return false }
+            if octets[0] == 169 && octets[1] == 254 { return false }
+            if octets[0] == 172 && (16...31).contains(octets[1]) { return false }
+            if octets[0] == 192 && octets[1] == 168 { return false }
+            if parts.count == 2 {
+                guard let prefix = Int(parts[1]), (8...32).contains(prefix) else { return false }
+            }
+            return true
+        }
+
+        // Strict IPv6 public range & prefix safety check
+        var sin6 = sockaddr_in6()
+        if ipPart.withCString({ inet_pton(AF_INET6, $0, &sin6.sin6_addr) }) == 1 {
+            let lower = ipPart.lowercased()
+            if lower.hasPrefix("fe80:") || lower.hasPrefix("fc") || lower.hasPrefix("fd") || lower.hasPrefix("ff") {
+                return false
+            }
+            if parts.count == 2 {
+                guard let prefix = Int(parts[1]), (16...128).contains(prefix) else { return false }
+            }
+            return true
+        }
+
+        return false
+    }
+
+    /// Parses official JSON/plaintext IP feeds from Google, OpenAI, Perplexity, Mistral, GitHub Meta, and RIPEstat ASN APIs.
+    static func extractSafePublicCIDRs(from data: Data, sourceURL: String) -> [String] {
+        var found = Set<String>()
+
+        if let jsonObj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            // 1. GitHub Meta API: extract specifically "copilot" ranges so normal GitHub traffic isn't unintentionally blocked
+            if sourceURL.lowercased().contains("api.github.com/meta") {
+                if let copilotList = jsonObj["copilot"] as? [String] {
+                    for entry in copilotList where isSafePublicCIDR(entry) {
+                        found.insert(entry.trimmingCharacters(in: .whitespacesAndNewlines))
+                    }
+                }
+                return found.sorted()
+            }
+
+            // 2. Google / OpenAI / Perplexity / Mistral JSON format: {"prefixes": [{"ipv4Prefix": "...", "ipv6Prefix": "..."}]}
+            if let prefixes = jsonObj["prefixes"] as? [[String: Any]] {
+                for item in prefixes {
+                    for key in ["ipv4Prefix", "ipv6Prefix", "prefix", "ip_prefix", "ipv6_prefix", "cidr"] {
+                        if let val = item[key] as? String, isSafePublicCIDR(val) {
+                            found.insert(val.trimmingCharacters(in: .whitespacesAndNewlines))
+                        }
+                    }
+                }
+            }
+
+            // 3. RIPEstat announced-prefixes format: {"data": {"prefixes": [{"prefix": "..."}]}}
+            if let dataObj = jsonObj["data"] as? [String: Any],
+               let prefixes = dataObj["prefixes"] as? [[String: Any]] {
+                for item in prefixes {
+                    if let val = item["prefix"] as? String, isSafePublicCIDR(val) {
+                        found.insert(val.trimmingCharacters(in: .whitespacesAndNewlines))
+                    }
+                }
+            }
+
+            // 4. Generic array fields if present (e.g. {"cidrs": [...]})
+            for key in ["cidrs", "ips", "ranges"] {
+                if let arr = jsonObj[key] as? [String] {
+                    for entry in arr where isSafePublicCIDR(entry) {
+                        found.insert(entry.trimmingCharacters(in: .whitespacesAndNewlines))
+                    }
+                }
+            }
+
+            if !found.isEmpty {
+                return found.sorted()
+            }
+        }
+
+        // 5. Fallback: newline-delimited plaintext CIDR list
+        if let text = String(data: data, encoding: .utf8) {
+            for rawLine in text.components(separatedBy: .newlines) {
+                let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+                if line.isEmpty || line.hasPrefix("#") || line.hasPrefix("//") { continue }
+                let token = line.split(whereSeparator: { $0.isWhitespace || $0 == "," }).first.map(String.init) ?? line
+                if isSafePublicCIDR(token) {
+                    found.insert(token)
+                }
+            }
+        }
+
+        return found.sorted()
+    }
+}
+
 // MARK: - Service Blocker & Anti-Tunnel Controller
 
 @MainActor
 final class ServiceBlockerController: ObservableObject {
-    // AI & Gaming Blocker
+    // AI, AI Agents & Gaming Blocker
     @Published var blockedServiceIDs: Set<String> = [] {
         didSet { UserDefaults.standard.set(Array(blockedServiceIDs), forKey: "ipks_blocked_services") }
     }
@@ -715,6 +953,29 @@ final class ServiceBlockerController: ObservableObject {
         didSet { UserDefaults.standard.set(resolveDomainsToPFEnabled, forKey: "ipks_resolve_domains_pf") }
     }
     @Published var resolvedIPs: Set<String> = []
+
+    // Automatic Company IP Feed Updater
+    @Published var autoUpdateCompanyIPs: Bool = true {
+        didSet { UserDefaults.standard.set(autoUpdateCompanyIPs, forKey: "ipks_auto_update_company_ips") }
+    }
+    @Published var dynamicCIDRsByProfile: [String: [String]] = [:] {
+        didSet {
+            if let data = try? JSONEncoder().encode(dynamicCIDRsByProfile) {
+                UserDefaults.standard.set(data, forKey: "ipks_dynamic_profile_cidrs")
+            }
+        }
+    }
+    @Published var lastIPFeedUpdate: Date? = nil {
+        didSet {
+            if let dt = lastIPFeedUpdate {
+                UserDefaults.standard.set(dt.timeIntervalSince1970, forKey: "ipks_last_ip_feed_update")
+            } else {
+                UserDefaults.standard.removeObject(forKey: "ipks_last_ip_feed_update")
+            }
+        }
+    }
+    @Published var isUpdatingIPFeeds: Bool = false
+    @Published var lastIPFeedSummary: String? = nil
 
     // Anti-Tunnel & VPN Bypass Guard
     @Published var strictVPNOnlyGuard: Bool = false {
@@ -763,10 +1024,25 @@ final class ServiceBlockerController: ObservableObject {
         allowedVPNServerIP = ud.string(forKey: "ipks_antitunnel_vpn_ip") ?? ""
         if ud.object(forKey: "ipks_antitunnel_proc_guard") != nil { antiTunnelProcessGuard = ud.bool(forKey: "ipks_antitunnel_proc_guard") }
         autoKillTunnelProcesses = ud.bool(forKey: "ipks_antitunnel_autokill")
+        if ud.object(forKey: "ipks_auto_update_company_ips") != nil {
+            autoUpdateCompanyIPs = ud.bool(forKey: "ipks_auto_update_company_ips")
+        }
+        if let rawData = ud.data(forKey: "ipks_dynamic_profile_cidrs"),
+           let decoded = try? JSONDecoder().decode([String: [String]].self, from: rawData) {
+            dynamicCIDRsByProfile = decoded
+        }
+        let ts = ud.double(forKey: "ipks_last_ip_feed_update")
+        if ts > 0 {
+            lastIPFeedUpdate = Date(timeIntervalSince1970: ts)
+        }
     }
 
     var blockedAICount: Int {
         ServiceBlockCatalog.aiProfiles.filter { blockedServiceIDs.contains($0.id) }.count
+    }
+
+    var blockedAIAgentsCount: Int {
+        ServiceBlockCatalog.aiAgentProfiles.filter { blockedServiceIDs.contains($0.id) }.count
     }
 
     var blockedGamingCount: Int {
@@ -777,8 +1053,128 @@ final class ServiceBlockerController: ObservableObject {
         ServiceBlockCatalog.aiProfiles.allSatisfy { blockedServiceIDs.contains($0.id) }
     }
 
+    var allAIAgentsBlocked: Bool {
+        ServiceBlockCatalog.aiAgentProfiles.allSatisfy { blockedServiceIDs.contains($0.id) }
+    }
+
     var allGamingBlocked: Bool {
         ServiceBlockCatalog.gamingProfiles.allSatisfy { blockedServiceIDs.contains($0.id) }
+    }
+
+    var totalDynamicCIDRCount: Int {
+        dynamicCIDRsByProfile.values.reduce(0) { $0 + $1.count }
+    }
+
+    func effectiveCIDRs(for profile: ServiceBlockProfile) -> [String] {
+        var combined = Set(profile.cidrRanges)
+        if let dyn = dynamicCIDRsByProfile[profile.id] {
+            combined.formUnion(dyn)
+        }
+        return combined.sorted()
+    }
+
+    func dynamicOnlyCIDRCount(for profile: ServiceBlockProfile) -> Int {
+        guard let dyn = dynamicCIDRsByProfile[profile.id], !dyn.isEmpty else { return 0 }
+        let base = Set(profile.cidrRanges)
+        return Set(dyn).subtracting(base).count
+    }
+
+    func shouldAutoUpdateIPFeeds(now: Date = Date(), intervalHours: Double = 24.0) -> Bool {
+        guard autoUpdateCompanyIPs else { return false }
+        guard let last = lastIPFeedUpdate else { return true }
+        return now.timeIntervalSince(last) >= intervalHours * 3600.0
+    }
+
+    @discardableResult
+    func refreshCompanyIPFeeds(
+        vpnInterfaces: [String],
+        allowLAN: Bool,
+        l10n: L10n,
+        autoApplyIfPasswordless: Bool = false,
+        isPasswordlessReady: Bool = false
+    ) async -> (updatedProfiles: Int, totalCIDRs: Int, failedFeeds: Int) {
+        guard !isUpdatingIPFeeds else { return (0, totalDynamicCIDRCount, 0) }
+        isUpdatingIPFeeds = true
+        defer { isUpdatingIPFeeds = false }
+
+        let profilesWithFeeds = ServiceBlockCatalog.allProfiles.filter { !$0.officialFeedURLs.isEmpty }
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 10
+        config.timeoutIntervalForResource = 15
+        config.httpAdditionalHeaders = ["User-Agent": "IPKillSwitch/\(AppInfo.version)"]
+        let session = URLSession(configuration: config)
+
+        var updatedProfiles = 0
+        var failedFeeds = 0
+        var blockedProfileChanged = false
+
+        await withTaskGroup(of: (profileID: String, cidrs: [String], failures: Int).self) { group in
+            for profile in profilesWithFeeds {
+                group.addTask {
+                    var merged = Set<String>()
+                    var localFailures = 0
+                    for urlString in profile.officialFeedURLs {
+                        guard let url = URL(string: urlString) else {
+                            localFailures += 1
+                            continue
+                        }
+                        do {
+                            let (data, response) = try await session.data(from: url)
+                            if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                                localFailures += 1
+                                continue
+                            }
+                            let parsed = CompanyIPFeedParser.extractSafePublicCIDRs(from: data, sourceURL: urlString)
+                            if parsed.isEmpty {
+                                localFailures += 1
+                            } else {
+                                merged.formUnion(parsed)
+                            }
+                        } catch {
+                            localFailures += 1
+                        }
+                    }
+                    return (profile.id, merged.sorted(), localFailures)
+                }
+            }
+
+            for await result in group {
+                failedFeeds += result.failures
+                if !result.cidrs.isEmpty {
+                    let previous = dynamicCIDRsByProfile[result.profileID] ?? []
+                    if previous != result.cidrs {
+                        dynamicCIDRsByProfile[result.profileID] = result.cidrs
+                        if blockedServiceIDs.contains(result.profileID) {
+                            blockedProfileChanged = true
+                        }
+                    }
+                    updatedProfiles += 1
+                }
+            }
+        }
+
+        let totalCIDRs = totalDynamicCIDRCount
+        if updatedProfiles > 0 {
+            lastIPFeedUpdate = Date()
+            lastIPFeedSummary = l10n.t(
+                "بروزرسانی خودکار IP: \(updatedProfiles) شرکت / \(totalCIDRs) رنج CIDR",
+                "Auto-updated company IPs: \(updatedProfiles) providers / \(totalCIDRs) CIDRs"
+            )
+            if blockedProfileChanged {
+                if autoApplyIfPasswordless && isPasswordlessReady {
+                    await applyAllRules(vpnInterfaces: vpnInterfaces, allowLAN: allowLAN, l10n: l10n)
+                } else {
+                    hasPendingChanges = true
+                }
+            }
+        } else {
+            lastIPFeedSummary = l10n.t(
+                "بروزرسانی IP شرکت‌ها ناموفق بود (اینترنت یا فید در دسترس نیست).",
+                "Company IP feed update failed (network or feed unreachable)."
+            )
+        }
+
+        return (updatedProfiles, totalCIDRs, failedFeeds)
     }
 
     var antiTunnelLockdownActive: Bool {
@@ -812,7 +1208,7 @@ final class ServiceBlockerController: ObservableObject {
                 if p.id == ServiceBlockCatalog.googleAIProfileID && !includeGoogleSharedCIDRs {
                     continue
                 }
-                cidrs.formUnion(p.cidrRanges)
+                cidrs.formUnion(effectiveCIDRs(for: p))
             }
         }
         if resolveDomainsToPFEnabled {

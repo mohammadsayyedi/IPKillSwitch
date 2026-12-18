@@ -4,15 +4,17 @@ import AppKit
 private enum BlockerCategoryFilter: String, CaseIterable, Identifiable {
     case all
     case ai
+    case aiAgents
     case gaming
 
     var id: String { rawValue }
 
     func title(l10n: L10n) -> String {
         switch self {
-        case .all: return l10n.t("همه سرویس‌ها", "All Services")
+        case .all: return l10n.t("همه", "All")
         case .ai: return l10n.t("هوش مصنوعی", "AI Services")
-        case .gaming: return l10n.t("شرکت‌های بازی", "Gaming Companies")
+        case .aiAgents: return l10n.t("ایجنت‌های AI", "AI Agents")
+        case .gaming: return l10n.t("بازی‌سازی", "Gaming")
         }
     }
 }
@@ -45,6 +47,7 @@ struct ServiceBlockerView: View {
         switch ui.filter {
         case .all: base = ServiceBlockCatalog.allProfiles
         case .ai: base = ServiceBlockCatalog.aiProfiles
+        case .aiAgents: base = ServiceBlockCatalog.aiAgentProfiles
         case .gaming: base = ServiceBlockCatalog.gamingProfiles
         }
         let q = ui.searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -54,7 +57,7 @@ struct ServiceBlockerView: View {
             p.subtitleFA.lowercased().contains(q) ||
             p.subtitleEN.lowercased().contains(q) ||
             p.domains.contains(where: { $0.lowercased().contains(q) }) ||
-            p.cidrRanges.contains(where: { $0.lowercased().contains(q) })
+            blocker.effectiveCIDRs(for: p).contains(where: { $0.lowercased().contains(q) })
         }
     }
 
@@ -246,19 +249,42 @@ struct ServiceBlockerView: View {
             HStack(alignment: .center, spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
                     Label(
-                        l10n.t("مسدودساز سریع سرویس‌های هوش مصنوعی و شرکت‌های بازی", "One-Click AI & Gaming Service Blocker"),
+                        l10n.t("مسدودساز سریع هوش مصنوعی، ایجنت‌ها و شرکت‌های بازی", "One-Click AI, AI Agents & Gaming Blocker"),
                         systemImage: "hand.raised.shield.fill"
                     )
                     .font(.headline)
                     Text(l10n.t(
-                        "مسدودسازی فوری بر اساس رنج IP (فایروال pf) و نام دامنه (/etc/hosts + پاکسازی کش DNS).",
-                        "Instantly block AI providers and gaming companies by CIDR IP ranges (pf firewall) and domain names (/etc/hosts + DNS flush)."
+                        "مسدودسازی فوری بر اساس رنج IP شرکت‌ها (آپدیت خودکار فایروال pf) و نام دامنه (/etc/hosts + پاکسازی کش DNS).",
+                        "Instantly block AI services, AI agents & gaming companies by auto-updated CIDR IP ranges (pf) and domains (/etc/hosts)."
                     ))
                     .font(.caption)
                     .foregroundColor(.secondary)
                 }
 
                 Spacer()
+
+                Button {
+                    Task {
+                        _ = await blocker.refreshCompanyIPFeeds(
+                            vpnInterfaces: coordinator.snapshot.vpnInterfaces,
+                            allowLAN: coordinator.settings.allowLANInFirewall,
+                            l10n: l10n,
+                            autoApplyIfPasswordless: true,
+                            isPasswordlessReady: coordinator.isPasswordlessFirewallReady
+                        )
+                    }
+                } label: {
+                    if blocker.isUpdatingIPFeeds {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.small)
+                            Text(l10n.t("آپدیت IP...", "Updating IPs..."))
+                        }
+                    } else {
+                        Label(l10n.t("آپدیت خودکار IP شرکت‌ها", "Update Company IPs"), systemImage: "arrow.triangle.2.circlepath")
+                    }
+                }
+                .buttonStyle(.bordered)
+                .disabled(blocker.isUpdatingIPFeeds || blocker.isApplying)
 
                 Button {
                     Task {
@@ -323,6 +349,39 @@ struct ServiceBlockerView: View {
                 Button {
                     Task {
                         await blocker.setAllBlocked(
+                            category: .aiAgents,
+                            blocked: !blocker.allAIAgentsBlocked,
+                            vpnInterfaces: coordinator.snapshot.vpnInterfaces,
+                            allowLAN: coordinator.settings.allowLANInFirewall,
+                            l10n: l10n
+                        )
+                    }
+                } label: {
+                    HStack {
+                        Image(systemName: blocker.allAIAgentsBlocked ? "checkmark.circle.fill" : "brain")
+                        Text(blocker.allAIAgentsBlocked
+                             ? l10n.t("رفع مسدودیت ایجنت‌های AI", "Unblock All AI Agents")
+                             : l10n.t("بلاک کل ایجنت‌های هوش مصنوعی", "Block All AI Agents"))
+                            .fontWeight(.semibold)
+                        Spacer()
+                        Text("\(blocker.blockedAIAgentsCount)/\(ServiceBlockCatalog.aiAgentProfiles.count)")
+                            .font(.caption.monospacedDigit())
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.white.opacity(0.22))
+                            .clipShape(Capsule())
+                    }
+                    .padding(.vertical, 5)
+                    .padding(.horizontal, 8)
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(blocker.allAIAgentsBlocked ? .green : .orange)
+                .disabled(blocker.isApplying || blocker.isResolving)
+
+                Button {
+                    Task {
+                        await blocker.setAllBlocked(
                             category: .gaming,
                             blocked: !blocker.allGamingBlocked,
                             vpnInterfaces: coordinator.snapshot.vpnInterfaces,
@@ -372,6 +431,11 @@ struct ServiceBlockerView: View {
                         .font(.caption)
                         .foregroundColor(.secondary)
                         .lineLimit(1)
+                } else if let feedMsg = blocker.lastIPFeedSummary {
+                    Text(feedMsg)
+                        .font(.caption)
+                        .foregroundColor(.teal)
+                        .lineLimit(1)
                 }
                 Spacer()
             }
@@ -407,6 +471,8 @@ struct ServiceBlockerView: View {
                     get: { blocker.resolveDomainsToPFEnabled },
                     set: { blocker.resolveDomainsToPFEnabled = $0; blocker.hasPendingChanges = true }
                 ))
+
+                Toggle(l10n.t("بروزرسانی خودکار رنج IP شرکت‌ها از فیدهای رسمی (هر ۲۴ ساعت)", "Auto-Update Company IP Ranges from Official Feeds (24h)"), isOn: $blocker.autoUpdateCompanyIPs)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -460,31 +526,58 @@ struct ServiceBlockerView: View {
     private func providerRow(_ profile: ServiceBlockProfile) -> some View {
         let isBlocked = blocker.blockedServiceIDs.contains(profile.id)
         let isExpanded = ui.expandedIDs.contains(profile.id)
+        let effectiveCIDRs = blocker.effectiveCIDRs(for: profile)
+        let dynamicAdded = blocker.dynamicOnlyCIDRCount(for: profile)
+        let categoryColor: Color = {
+            switch profile.category {
+            case .ai: return .blue
+            case .aiAgents: return .orange
+            case .gaming: return .purple
+            }
+        }()
+        let categoryBadge: String = {
+            switch profile.category {
+            case .ai: return "AI"
+            case .aiAgents: return "AI Agent"
+            case .gaming: return "Gaming"
+            }
+        }()
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
                 Image(systemName: profile.icon)
                     .font(.title3)
-                    .foregroundColor(isBlocked ? .red : (profile.category == .ai ? .blue : .purple))
+                    .foregroundColor(isBlocked ? .red : categoryColor)
                     .frame(width: 26)
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text(profile.name).font(.subheadline.bold())
-                        Text(profile.category == .ai ? "AI" : "Gaming")
+                        Text(categoryBadge)
                             .font(.caption2.bold())
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1)
-                            .background((profile.category == .ai ? Color.blue : Color.purple).opacity(0.15))
-                            .foregroundColor(profile.category == .ai ? .blue : .purple)
+                            .background(categoryColor.opacity(0.15))
+                            .foregroundColor(categoryColor)
                             .clipShape(Capsule())
-                        if !profile.cidrRanges.isEmpty {
-                            Text("\(profile.cidrRanges.count) CIDRs")
+                        if !effectiveCIDRs.isEmpty {
+                            Text("\(effectiveCIDRs.count) CIDRs")
                                 .font(.caption2.monospacedDigit())
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 1)
                                 .background(Color.red.opacity(0.14))
                                 .foregroundColor(.red)
+                                .clipShape(Capsule())
+                        }
+                        if !profile.officialFeedURLs.isEmpty {
+                            Text(dynamicAdded > 0
+                                 ? l10n.t("آپدیت خودکار (+\(dynamicAdded))", "Auto-IP (+\(dynamicAdded))")
+                                 : l10n.t("آپدیت خودکار IP", "Auto-IP"))
+                                .font(.caption2.bold())
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                                .background(Color.teal.opacity(0.15))
+                                .foregroundColor(.teal)
                                 .clipShape(Capsule())
                         }
                         Text("\(profile.domains.count) \(l10n.t("دامنه", "domains"))")
@@ -527,18 +620,18 @@ struct ServiceBlockerView: View {
                             .foregroundColor(.orange)
                     }
 
-                    if !profile.cidrRanges.isEmpty {
+                    if !effectiveCIDRs.isEmpty {
                         HStack {
-                            Text(l10n.t("رنج‌های IP رسمی (CIDR):", "Official IP / CIDR Ranges:"))
+                            Text(l10n.t("رنج‌های IP رسمی و بروزرسانی‌شده (CIDR):", "Official & Auto-Updated IP / CIDR Ranges:"))
                                 .font(.caption.bold())
                             Spacer()
                             Button(l10n.t("کپی IPها", "Copy CIDRs")) {
-                                coordinator.copyToClipboard(profile.cidrRanges.joined(separator: "\n"))
+                                coordinator.copyToClipboard(effectiveCIDRs.joined(separator: "\n"))
                             }
                             .buttonStyle(.borderless)
                             .font(.caption2)
                         }
-                        Text(profile.cidrRanges.joined(separator: ", "))
+                        Text(effectiveCIDRs.joined(separator: ", "))
                             .font(.system(.caption, design: .monospaced))
                             .foregroundColor(.red)
                             .textSelection(.enabled)
