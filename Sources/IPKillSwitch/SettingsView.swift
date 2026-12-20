@@ -498,9 +498,9 @@ struct SettingsView: View {
 
                         Toggle(isOn: $coordinator.settings.relaunchKilledAppsOnRestore) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(l10n.t("اجرای مجدد برنامه‌های بسته‌شده هنگام بازگردانی", "Relaunch Force-Quit Apps on Restore"))
+                                Text(l10n.t("اجرای مجدد برنامه‌های بسته‌شده هنگام بازگردانی دستی", "Relaunch Force-Quit Apps on Manual Restore"))
                                     .fontWeight(.medium)
-                                Text(l10n.t("اپ‌هایی که هنگام کیل سوییچ بسته شدند، پس از بازگردانی اینترنت دوباره باز می‌شوند", "Automatically reopens apps that were force-quit when network is restored"))
+                                Text(l10n.t("به‌صورت پیش‌فرض غیرفعال است — پس از وصل شدن دوباره اینترنت هیچ برنامه‌ای به‌صورت خودکار باز نمی‌شود", "Disabled by default — killed apps never reopen automatically when internet reconnects"))
                                     .font(.caption)
                                     .foregroundColor(.secondary)
                             }

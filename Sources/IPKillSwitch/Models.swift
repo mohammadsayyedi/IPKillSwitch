@@ -2,11 +2,11 @@ import Foundation
 
 enum AppInfo {
     static var version: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.2.0"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.4.0"
     }
 
     static var build: String {
-        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "18"
+        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "21"
     }
 
     static var fullVersion: String {
@@ -332,7 +332,7 @@ struct IPChangeBanner: Identifiable, Equatable {
 }
 
 struct AppSettings: Codable, Equatable {
-    var schemaVersion: Int = 2
+    var schemaVersion: Int = 3
 
     // Triggers
     var triggerOnPublicIPChange: Bool = true
@@ -386,14 +386,15 @@ struct AppSettings: Codable, Equatable {
     var monitorOnlyIPAlerts: Bool = true
     var monitorOnlyPlaySound: Bool = true
     var smartAutoRestore: Bool = false
-    var relaunchKilledAppsOnRestore: Bool = true
+    var relaunchKilledAppsOnRestore: Bool = false
     var panicHotkeyEnabled: Bool = true
 
     init() {}
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 2
+        let decodedSchemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 2
+        schemaVersion = max(decodedSchemaVersion, 3)
         triggerOnPublicIPChange = try c.decodeIfPresent(Bool.self, forKey: .triggerOnPublicIPChange) ?? true
         triggerOnLocalIPChange = try c.decodeIfPresent(Bool.self, forKey: .triggerOnLocalIPChange) ?? true
         triggerOnWiFiChange = try c.decodeIfPresent(Bool.self, forKey: .triggerOnWiFiChange) ?? true
@@ -431,7 +432,11 @@ struct AppSettings: Codable, Equatable {
         monitorOnlyIPAlerts = try c.decodeIfPresent(Bool.self, forKey: .monitorOnlyIPAlerts) ?? true
         monitorOnlyPlaySound = try c.decodeIfPresent(Bool.self, forKey: .monitorOnlyPlaySound) ?? true
         smartAutoRestore = try c.decodeIfPresent(Bool.self, forKey: .smartAutoRestore) ?? false
-        relaunchKilledAppsOnRestore = try c.decodeIfPresent(Bool.self, forKey: .relaunchKilledAppsOnRestore) ?? true
+        if decodedSchemaVersion < 3 {
+            relaunchKilledAppsOnRestore = false
+        } else {
+            relaunchKilledAppsOnRestore = try c.decodeIfPresent(Bool.self, forKey: .relaunchKilledAppsOnRestore) ?? false
+        }
         panicHotkeyEnabled = try c.decodeIfPresent(Bool.self, forKey: .panicHotkeyEnabled) ?? true
     }
 }

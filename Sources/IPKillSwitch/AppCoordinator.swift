@@ -83,6 +83,7 @@ final class AppCoordinator: ObservableObject {
     private var pollingTask: Task<Void, Never>?
     private var fastWatchTask: Task<Void, Never>?
     private var trafficTask: Task<Void, Never>?
+    private var ipFeedUpdateTask: Task<Void, Never>?
     private var wakeObserver: NSObjectProtocol?
     private var backgroundActivity: NSObjectProtocol?
     private var isFastChecking = false
@@ -152,6 +153,7 @@ final class AppCoordinator: ObservableObject {
         pollingTask?.cancel()
         fastWatchTask?.cancel()
         trafficTask?.cancel()
+        ipFeedUpdateTask?.cancel()
         pingStabilityTask?.cancel()
         sitePingTask?.cancel()
         dnsLeakTask?.cancel()
@@ -208,6 +210,7 @@ final class AppCoordinator: ObservableObject {
         restartPollingTimer()
         startTrafficMonitorLoop()
         startPingStabilityLoop()
+        startCompanyIPFeedAutoUpdateLoop()
 
         Task {
             await performCheck(isManual: false, triggeredByPathChange: false)
@@ -220,6 +223,30 @@ final class AppCoordinator: ObservableObject {
                 if !Task.isCancelled {
                     checkForUpdates(userInitiated: false)
                 }
+            }
+        }
+    }
+
+    private func startCompanyIPFeedAutoUpdateLoop() {
+        ipFeedUpdateTask?.cancel()
+        ipFeedUpdateTask = Task { [weak self] in
+            // Short initial delay so app launch stays instantaneous
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            while !Task.isCancelled {
+                guard let self else { break }
+                if self.serviceBlocker.shouldAutoUpdateIPFeeds()
+                    && !self.firewallCurrentlyBlocked
+                    && !self.wifiCurrentlyTurnedOff {
+                    _ = await self.serviceBlocker.refreshCompanyIPFeeds(
+                        vpnInterfaces: self.snapshot.vpnInterfaces,
+                        allowLAN: self.settings.allowLANInFirewall,
+                        l10n: self.l10n,
+                        autoApplyIfPasswordless: true,
+                        isPasswordlessReady: self.isPasswordlessFirewallReady
+                    )
+                }
+                // Check every 6 hours whether the 24-hour refresh interval has elapsed
+                try? await Task.sleep(nanoseconds: 6 * 3600 * 1_000_000_000)
             }
         }
     }
@@ -797,11 +824,18 @@ final class AppCoordinator: ObservableObject {
         }
     }
 
+    nonisolated static func shouldRelaunchKilledApps(relaunchSettingEnabled: Bool, isAutoRestore: Bool) -> Bool {
+        relaunchSettingEnabled && !isAutoRestore
+    }
+
     private func performRestoreNow(isAutoRestore: Bool = false) {
         let device = currentWiFiDevice
         let shouldRestorePF = firewallCurrentlyBlocked || strictVPNOnlyActive || settings.actionBlockFirewall
         let shouldRestoreWiFi = wifiCurrentlyTurnedOff || settings.actionTurnOffWiFi
-        let appsToRelaunch = settings.relaunchKilledAppsOnRestore ? lastKilledAppURLs : []
+        let appsToRelaunch = Self.shouldRelaunchKilledApps(
+            relaunchSettingEnabled: settings.relaunchKilledAppsOnRestore,
+            isAutoRestore: isAutoRestore
+        ) ? lastKilledAppURLs : []
 
         Task.detached(priority: .userInitiated) { [engine] in
             let res = engine.restoreNetwork(
