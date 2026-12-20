@@ -145,4 +145,63 @@ struct VPNDisconnectTests {
         let snapMs = (CFAbsoluteTimeGetCurrent() - snapStart) * 1000.0
         #expect(snapMs < 500.0, "Fast VPN snapshot took \(Int(snapMs)) ms (expected < 500ms)")
     }
+
+    @Test("Auto-rearms after manual restore once VPN reconnects, then triggers on subsequent VPN drop")
+    func testAutoRearmAfterManualRestoreAndSubsequentDrop() {
+        // 1. After manual restore, state is .disarmed and pendingAutoArmOnVPNReconnect is true.
+        // While VPN is still disconnected, it should NOT auto-rearm yet.
+        let offlineSnapshot = VPNRouteSnapshot(vpnInterfaces: [], defaultRouteInterface: "en0")
+        #expect(!VPNRouteAnalyzer.shouldAutoRearmOnVPNReconnect(
+            protectionState: .disarmed,
+            pendingAutoArmOnVPNReconnect: true,
+            current: offlineSnapshot
+        ))
+
+        // 2. VPN reconnects on utun2 -> should auto-rearm immediately.
+        let reconnectedSnapshot = VPNRouteSnapshot(vpnInterfaces: ["utun2"], defaultRouteInterface: "utun2")
+        #expect(VPNRouteAnalyzer.shouldAutoRearmOnVPNReconnect(
+            protectionState: .disarmed,
+            pendingAutoArmOnVPNReconnect: true,
+            current: reconnectedSnapshot
+        ))
+
+        // 3. Explicit manual disarm (pendingAutoArmOnVPNReconnect == false) must NOT auto-rearm.
+        #expect(!VPNRouteAnalyzer.shouldAutoRearmOnVPNReconnect(
+            protectionState: .disarmed,
+            pendingAutoArmOnVPNReconnect: false,
+            current: reconnectedSnapshot
+        ))
+
+        // 4. Once re-armed on utun2, a subsequent drop back to en0 MUST trigger Kill Switch.
+        let droppedSnapshot = VPNRouteSnapshot(vpnInterfaces: [], defaultRouteInterface: "en0")
+        #expect(VPNRouteAnalyzer.didVPNRouteDrop(
+            baselineVPNActive: true,
+            baselineActiveVPNInterface: reconnectedSnapshot.activeRoutedVPNInterface,
+            current: droppedSnapshot
+        ))
+    }
+
+    @Test("Promotes baseline when armed before VPN connects, then detects subsequent VPN drop")
+    func testPromoteBaselineWhenArmedBeforeVPNConnects() {
+        // 1. Armed before VPN was connected (e.g. autoArmOnLaunch)
+        let initialBaseline = NetworkSnapshot(vpnActive: false, vpnInterfaces: [], activeVPNInterface: nil)
+
+        // 2. VPN connects on utun5 -> baseline must be promoted to track utun5
+        let vpnUpSnapshot = VPNRouteSnapshot(vpnInterfaces: ["utun5"], defaultRouteInterface: "utun5")
+        let promoted = VPNRouteAnalyzer.promoteBaselineIfVPNConnected(
+            baseline: initialBaseline,
+            current: vpnUpSnapshot
+        )
+        #expect(promoted.vpnActive == true)
+        #expect(promoted.activeVPNInterface == "utun5")
+        #expect(promoted.vpnInterfaces == ["utun5"])
+
+        // 3. VPN later drops (even with stale utun5 present while default route reverts to en0)
+        let droppedSnapshot = VPNRouteSnapshot(vpnInterfaces: ["utun5"], defaultRouteInterface: "en0")
+        #expect(VPNRouteAnalyzer.didVPNRouteDrop(
+            baselineVPNActive: promoted.vpnActive,
+            baselineActiveVPNInterface: promoted.activeVPNInterface,
+            current: droppedSnapshot
+        ))
+    }
 }

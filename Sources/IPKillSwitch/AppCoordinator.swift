@@ -90,6 +90,7 @@ final class AppCoordinator: ObservableObject {
     private var currentWiFiDevice: String = "en0"
     private var hasRecordedInitial = false
     private var didAutoArm = false
+    private var pendingAutoArmOnVPNReconnect = false
 
     private let appSupportURL: URL
     private let settingsURL: URL
@@ -336,13 +337,24 @@ final class AppCoordinator: ObservableObject {
             snapshot.activeVPNInterface = routeSnapshot.activeRoutedVPNInterface
             snapshot.systemProxy = proxyInfo
 
+            // If armed before VPN connected, promote baseline once an active VPN tunnel comes up
+            let promotedBaseline = VPNRouteAnalyzer.promoteBaselineIfVPNConnected(
+                baseline: baseline,
+                current: routeSnapshot
+            )
+            if promotedBaseline.vpnActive != baseline.vpnActive ||
+               promotedBaseline.activeVPNInterface != baseline.activeVPNInterface {
+                baselineSnapshot = promotedBaseline
+            }
+
+            let activeBaseline = baselineSnapshot ?? promotedBaseline
             if settings.triggerOnVPNDrop,
                VPNRouteAnalyzer.didVPNRouteDrop(
-                   baselineVPNActive: baseline.vpnActive,
-                   baselineActiveVPNInterface: baseline.activeVPNInterface,
+                   baselineVPNActive: activeBaseline.vpnActive,
+                   baselineActiveVPNInterface: activeBaseline.activeVPNInterface,
                    current: routeSnapshot
                ) {
-                let prevIface = baseline.activeVPNInterface ?? baseline.vpnInterfaces.joined(separator: ", ")
+                let prevIface = activeBaseline.activeVPNInterface ?? activeBaseline.vpnInterfaces.joined(separator: ", ")
                 let defRoute = routeSnapshot.defaultRouteInterface ?? "none"
                 let reason = l10n.t(
                     "اتصال VPN قطع شد (\(prevIface) → مسیر فعلی: \(defRoute))",
@@ -419,6 +431,32 @@ final class AppCoordinator: ObservableObject {
         snapshot.activeVPNInterface = localInfo.activeVPNInterface
         snapshot.systemProxy = localInfo.systemProxy
         snapshot.timestamp = Date()
+
+        let localRouteSnapshot = VPNRouteSnapshot(
+            vpnInterfaces: localInfo.vpnInterfaces,
+            defaultRouteInterface: localInfo.activeVPNInterface ?? localInfo.interfaceName
+        )
+
+        // Auto-rearm protection once VPN reconnects after a manual network restore
+        if VPNRouteAnalyzer.shouldAutoRearmOnVPNReconnect(
+            protectionState: protectionState,
+            pendingAutoArmOnVPNReconnect: pendingAutoArmOnVPNReconnect,
+            current: localRouteSnapshot
+        ) {
+            armProtection()
+        }
+
+        // If armed before VPN connected, promote baseline once an active VPN tunnel comes up
+        if protectionState == .armed, let baseline = baselineSnapshot {
+            let promoted = VPNRouteAnalyzer.promoteBaselineIfVPNConnected(
+                baseline: baseline,
+                current: localRouteSnapshot
+            )
+            if promoted.vpnActive != baseline.vpnActive ||
+               promoted.activeVPNInterface != baseline.activeVPNInterface {
+                baselineSnapshot = promoted
+            }
+        }
 
         // 1. Instant local/Wi-Fi/VPN trigger evaluation BEFORE waiting for HTTP
         if protectionState == .armed, let baseline = baselineSnapshot {
@@ -609,6 +647,7 @@ final class AppCoordinator: ObservableObject {
         lastError = nil
         lastTriggerReason = nil
         lastActionsTaken = []
+        pendingAutoArmOnVPNReconnect = false
         baselineSnapshot = snapshot
         protectionState = .armed
 
@@ -661,6 +700,7 @@ final class AppCoordinator: ObservableObject {
     private func performDisarmNow() {
         let shouldUnblockPF = strictVPNOnlyActive || firewallCurrentlyBlocked
         protectionState = .disarmed
+        pendingAutoArmOnVPNReconnect = false
         baselineSnapshot = nil
         lastTriggerReason = nil
         lastError = nil
@@ -785,9 +825,11 @@ final class AppCoordinator: ObservableObject {
                 self.lastKilledAppURLs = []
                 if isAutoRestore {
                     self.protectionState = .armed
+                    self.pendingAutoArmOnVPNReconnect = false
                     self.lastTriggerReason = nil
                 } else {
                     self.protectionState = .disarmed
+                    self.pendingAutoArmOnVPNReconnect = self.settings.autoArmOnLaunch || self.settings.smartAutoRestore
                     self.baselineSnapshot = nil
                     self.lastTriggerReason = nil
                 }

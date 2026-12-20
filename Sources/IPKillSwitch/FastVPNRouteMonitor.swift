@@ -201,6 +201,32 @@ enum VPNRouteAnalyzer {
         }
         return false
     }
+
+    /// Returns true when protection should automatically re-arm after a manual network restore
+    /// once a routed VPN tunnel becomes active again.
+    static func shouldAutoRearmOnVPNReconnect(
+        protectionState: ProtectionState,
+        pendingAutoArmOnVPNReconnect: Bool,
+        current: VPNRouteSnapshot
+    ) -> Bool {
+        protectionState == .disarmed && pendingAutoArmOnVPNReconnect && current.hasActiveRoutedVPN
+    }
+
+    /// If protection was armed before a VPN connected (`baseline.vpnActive == false`),
+    /// promotes the baseline once an active routed VPN tunnel comes up so any subsequent drop triggers Kill Switch.
+    static func promoteBaselineIfVPNConnected(
+        baseline: NetworkSnapshot,
+        current: VPNRouteSnapshot
+    ) -> NetworkSnapshot {
+        guard !baseline.vpnActive, current.hasActiveRoutedVPN else {
+            return baseline
+        }
+        var promoted = baseline
+        promoted.vpnActive = true
+        promoted.vpnInterfaces = current.vpnInterfaces
+        promoted.activeVPNInterface = current.activeRoutedVPNInterface
+        return promoted
+    }
 }
 
 /// Real-time dual-layer macOS network watcher combining:
