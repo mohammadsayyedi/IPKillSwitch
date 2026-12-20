@@ -228,6 +228,13 @@ final class UpdateChecker {
         ])
     }
 
+    static func isEphemeralAppPath(_ path: String) -> Bool {
+        path.contains("/AppTranslocation/")
+            || path.hasPrefix("/private/var/folders/")
+            || path.hasPrefix("/var/folders/")
+            || path.hasPrefix("/Volumes/")
+    }
+
     func launchSwapAndRelaunch(newAppURL: URL) throws {
         let currentAppPath = Bundle.main.bundlePath
         guard currentAppPath.hasSuffix(".app") else {
@@ -236,32 +243,38 @@ final class UpdateChecker {
             ])
         }
 
+        // If running from an App Translocation mount, temp folder, or DMG,
+        // install into /Applications/IPKillSwitch.app so macOS won't force-unmount the binary.
+        let targetAppPath = Self.isEphemeralAppPath(currentAppPath)
+            ? "/Applications/IPKillSwitch.app"
+            : currentAppPath
+
         let pid = ProcessInfo.processInfo.processIdentifier
-        let targetParent = (currentAppPath as NSString).deletingLastPathComponent
+        let targetParent = (targetAppPath as NSString).deletingLastPathComponent
         let isWritable = FileManager.default.isWritableFile(atPath: targetParent)
 
         func esc(_ p: String) -> String { "'\(p.replacingOccurrences(of: "'", with: "'\\''"))'" }
-        let eTarget = esc(currentAppPath)
+        let eTarget = esc(targetAppPath)
         let eNew = esc(newAppURL.path)
-        let eBackup = esc("\(currentAppPath).backup")
+        let eBackup = esc("\(targetAppPath).backup")
 
         let script: String
         if isWritable {
             script = """
             while kill -0 \(pid) 2>/dev/null; do sleep 0.2; done
             rm -rf \(eBackup)
-            mv \(eTarget) \(eBackup)
+            if [ -e \(eTarget) ]; then mv \(eTarget) \(eBackup); fi
             if cp -R \(eNew) \(eTarget); then
                 xattr -dr com.apple.quarantine \(eTarget) 2>/dev/null || true
                 rm -rf \(eBackup)
                 open -n \(eTarget)
             else
-                mv \(eBackup) \(eTarget)
+                if [ -e \(eBackup) ]; then mv \(eBackup) \(eTarget); fi
                 open -n \(eTarget)
             fi
             """
         } else {
-            let adminCmd = "rm -rf \(eBackup) && mv \(eTarget) \(eBackup) && cp -R \(eNew) \(eTarget) && xattr -dr com.apple.quarantine \(eTarget) 2>/dev/null || true && rm -rf \(eBackup)"
+            let adminCmd = "rm -rf \(eBackup) && ( [ ! -e \(eTarget) ] || mv \(eTarget) \(eBackup) ) && cp -R \(eNew) \(eTarget) && (xattr -dr com.apple.quarantine \(eTarget) 2>/dev/null || true) && rm -rf \(eBackup)"
             let eAS = adminCmd.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
             script = """
             while kill -0 \(pid) 2>/dev/null; do sleep 0.2; done
