@@ -1,0 +1,11 @@
+# macOS
+.DS_Store
+*.textClipping
+
+# Build output
+.build/
+.swiftpm/
+IPKillSwitch.app/
+releases/
+AppIcon.icns
+.scratch/
