@@ -1,5 +1,20 @@
 import SwiftUI
 import AppKit
+import IPKillSwitchCore
+
+enum AppInfo {
+    static var version: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
+    }
+
+    static var build: String {
+        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "0"
+    }
+
+    static var fullVersion: String {
+        "v\(version) (\(build))"
+    }
+}
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     static var sharedHideDockWhenClosed: Bool = true
@@ -34,6 +49,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct IPKillSwitchApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @StateObject private var coordinator = AppCoordinator()
+
+    init() {
+        // `--diagnose` prints a JSON report and exits before any UI is created.
+        Diagnostics.runIfRequested()
+    }
 
     var body: some Scene {
         Window("IP Kill Switch", id: "dashboard") {

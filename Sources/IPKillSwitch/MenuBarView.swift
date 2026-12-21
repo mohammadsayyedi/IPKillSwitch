@@ -1,4 +1,5 @@
 import SwiftUI
+import IPKillSwitchCore
 
 struct MenuBarView: View {
     @ObservedObject var coordinator: AppCoordinator
@@ -50,14 +51,14 @@ struct MenuBarView: View {
                 infoRow(
                     icon: "network",
                     label: l10n.t("IP داخلی", "Local IP"),
-                    value: "\(coordinator.snapshot.localIP) (\(coordinator.snapshot.interfaceName))",
+                    value: "\(coordinator.snapshot.localIPDisplay) (\(coordinator.snapshot.interfaceDisplay))",
                     copyable: false
                 )
                 Divider()
                 infoRow(
                     icon: "wifi",
                     label: l10n.t("شبکه Wi-Fi", "Wi-Fi"),
-                    value: coordinator.snapshot.wifiSSID,
+                    value: coordinator.snapshot.wifiDisplay(l10n),
                     copyable: false
                 )
                 if coordinator.snapshot.vpnActive {
@@ -65,10 +66,15 @@ struct MenuBarView: View {
                     infoRow(
                         icon: "lock.shield.fill",
                         label: "VPN",
-                        value: coordinator.snapshot.vpnInterfaces.joined(separator: ", "),
+                        value: coordinator.snapshot.activeTunnel ?? coordinator.snapshot.vpnInterfaces.joined(separator: ", "),
                         copyable: false,
-                        valueColor: .green
+                        valueColor: coordinator.snapshot.ipv6LeakSuspected ? .red : .green
                     )
+                }
+                if coordinator.snapshot.ipv6LeakSuspected && coordinator.vpnLockPlan == nil {
+                    Text(l10n.t("هشدار: IPv6 خارج از VPN است", "Warning: IPv6 bypasses the VPN"))
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(.red)
                 }
             }
             .padding(10)
@@ -113,6 +119,7 @@ struct MenuBarView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.green)
+                .disabled(coordinator.isBusy)
             } else {
                 Button {
                     coordinator.toggleArm()
@@ -131,6 +138,14 @@ struct MenuBarView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(coordinator.protectionState == .armed ? .orange : .blue)
+                .disabled(coordinator.isBusy)
+
+                if let err = coordinator.lastError, !err.isEmpty {
+                    Text(err)
+                        .font(.caption2)
+                        .foregroundColor(.orange)
+                        .lineLimit(3)
+                }
             }
 
             // Recent IP Archive Preview
@@ -235,7 +250,10 @@ struct MenuBarView: View {
     private var statusTitle: String {
         switch coordinator.protectionState {
         case .disarmed: return l10n.t("محافظت غیرفعال", "Protection Disarmed")
-        case .armed: return l10n.t("محافظت فعال (قفل شده)", "Armed & Protected")
+        case .armed:
+            return coordinator.vpnLockPlan != nil
+                ? l10n.t("قفل VPN فعال (بدون نشت)", "VPN Lock Active (No Leak)")
+                : l10n.t("محافظت فعال (قفل شده)", "Armed & Protected")
         case .triggered: return l10n.t("کیل سوییچ فعال شد!", "Kill Switch Triggered!")
         }
     }

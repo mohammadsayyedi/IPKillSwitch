@@ -1,4 +1,5 @@
 import SwiftUI
+import IPKillSwitchCore
 
 enum ArchiveFilter: String, CaseIterable, Identifiable {
     case all

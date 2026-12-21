@@ -1,4 +1,5 @@
 import SwiftUI
+import IPKillSwitchCore
 
 enum DashboardTab: String, CaseIterable, Identifiable {
     case overview
@@ -137,6 +138,7 @@ struct DashboardView: View {
                             }
                             .buttonStyle(.borderedProminent)
                             .tint(.green)
+                            .disabled(coordinator.isBusy)
                         } else {
                             Button {
                                 coordinator.toggleArm()
@@ -153,7 +155,12 @@ struct DashboardView: View {
                             }
                             .buttonStyle(.borderedProminent)
                             .tint(coordinator.protectionState == .armed ? .orange : .blue)
+                            .disabled(coordinator.isBusy)
                         }
+
+                        Text(modeLine)
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
 
                         if coordinator.protectionState != .triggered {
                             Button(role: .destructive) {
@@ -174,6 +181,31 @@ struct DashboardView: View {
                         .stroke(statusColor.opacity(0.35), lineWidth: 1.5)
                 )
                 .cornerRadius(14)
+
+                // Warning banners
+                if coordinator.settings.protectionMode == .vpnLock && !coordinator.isHelperReady {
+                    banner(
+                        icon: "wrench.and.screwdriver.fill",
+                        color: .orange,
+                        text: l10n.t(
+                            "حالت «قفل VPN» به ابزار فایروال نیاز دارد. از تنظیمات آن را نصب کنید.",
+                            "VPN Lock needs the firewall helper. Install it in Settings."
+                        )
+                    )
+                }
+                if coordinator.snapshot.ipv6LeakSuspected && coordinator.vpnLockPlan == nil {
+                    banner(
+                        icon: "drop.triangle.fill",
+                        color: .red,
+                        text: l10n.t(
+                            "ترافیک IPv6 از VPN عبور نمی‌کند و IP واقعی شما را لو می‌دهد. «قفل VPN» این نشت را می‌بندد.",
+                            "IPv6 traffic bypasses your VPN and exposes your real IP. VPN Lock closes this leak."
+                        )
+                    )
+                }
+                if let warning = coordinator.lastWarning, !warning.isEmpty {
+                    banner(icon: "exclamationmark.triangle.fill", color: .yellow, text: warning)
+                }
 
                 // Error Banner if any
                 if let err = coordinator.lastError, !err.isEmpty {
@@ -203,7 +235,8 @@ struct DashboardView: View {
                         color: .blue,
                         title: l10n.t("IP عمومی فعلی", "Current Public IP"),
                         value: coordinator.snapshot.publicIP,
-                        subtitle: [coordinator.snapshot.isp, coordinator.snapshot.locationSummary]
+                        subtitle: [coordinator.snapshot.isp, coordinator.snapshot.locationSummary,
+                                   coordinator.snapshot.publicIPv6.map { "IPv6: \($0)" } ?? ""]
                             .filter { !$0.isEmpty }
                             .joined(separator: " • "),
                         copyValue: coordinator.snapshot.publicIP
@@ -213,8 +246,11 @@ struct DashboardView: View {
                         icon: "network",
                         color: .indigo,
                         title: l10n.t("IP داخلی و اینترفیس", "Local IP & Interface"),
-                        value: coordinator.snapshot.localIP,
-                        subtitle: l10n.t("اینترفیس فعال: \(coordinator.snapshot.interfaceName)", "Active interface: \(coordinator.snapshot.interfaceName)"),
+                        value: coordinator.snapshot.localIPDisplay,
+                        subtitle: l10n.t(
+                            "فیزیکی: \(coordinator.snapshot.physicalInterface ?? "—") • خروجی: \(coordinator.snapshot.interfaceDisplay)",
+                            "Physical: \(coordinator.snapshot.physicalInterface ?? "—") • Egress: \(coordinator.snapshot.interfaceDisplay)"
+                        ),
                         copyValue: coordinator.snapshot.localIP
                     )
 
@@ -222,8 +258,8 @@ struct DashboardView: View {
                         icon: "wifi",
                         color: .teal,
                         title: l10n.t("شبکه Wi-Fi", "Wi-Fi Network"),
-                        value: coordinator.snapshot.wifiSSID,
-                        subtitle: coordinator.settings.trustedWiFiSSIDs.contains(coordinator.snapshot.wifiSSID)
+                        value: coordinator.snapshot.wifiDisplay(l10n),
+                        subtitle: coordinator.snapshot.wifiSSID.map { coordinator.settings.trustedWiFiSSIDs.contains($0) } ?? false
                             ? l10n.t("در لیست Wi-Fiهای مجاز", "In Trusted Wi-Fi list")
                             : l10n.t("تغییر شبکه رصد می‌شود", "Monitored for switching"),
                         copyValue: nil
@@ -236,9 +272,12 @@ struct DashboardView: View {
                         value: coordinator.snapshot.vpnActive
                             ? l10n.t("متصل", "Connected")
                             : l10n.t("غیرفعال", "Not Detected"),
-                        subtitle: coordinator.snapshot.vpnActive
-                            ? coordinator.snapshot.vpnInterfaces.joined(separator: ", ")
-                            : l10n.t("تونل فعالی یافت نشد", "No active utun/ppp IPv4 tunnel"),
+                        subtitle: coordinator.snapshot.ipv6LeakSuspected
+                            ? l10n.t("هشدار: IPv6 خارج از VPN است!", "Warning: IPv6 bypasses the VPN!")
+                            : (coordinator.snapshot.vpnActive
+                                ? ([coordinator.snapshot.activeTunnel ?? ""] + coordinator.snapshot.vpnServerAddresses.map { "→ \($0)" })
+                                    .filter { !$0.isEmpty }.joined(separator: " ")
+                                : l10n.t("ترافیک از تونل VPN عبور نمی‌کند", "Default route is not through a VPN tunnel")),
                         copyValue: nil
                     )
                 }
@@ -256,10 +295,10 @@ struct DashboardView: View {
                                 Text("Public: \(baseline.publicIP)")
                                     .font(.caption.monospaced())
                                     .environment(\.layoutDirection, .leftToRight)
-                                Text("Local: \(baseline.localIP)")
+                                Text("Local: \(baseline.localIPDisplay)")
                                     .font(.caption.monospaced())
                                     .environment(\.layoutDirection, .leftToRight)
-                                Text("Wi-Fi: \(baseline.wifiSSID)")
+                                Text("Wi-Fi: \(baseline.wifiDisplay(l10n))")
                                     .font(.caption)
                             }
                             .foregroundColor(.secondary)
@@ -268,6 +307,7 @@ struct DashboardView: View {
                         Button(l10n.t("بروزرسانی مبنا", "Re-lock Current")) {
                             coordinator.armProtection()
                         }
+                        .disabled(coordinator.isBusy)
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                     }
@@ -289,6 +329,11 @@ struct DashboardView: View {
                     }
 
                     HStack(spacing: 10) {
+                        actionPill(
+                            active: coordinator.vpnLockPlan != nil,
+                            icon: "lock.shield.fill",
+                            label: l10n.t("قفل VPN", "VPN Lock")
+                        )
                         actionPill(
                             active: coordinator.settings.actionBlockFirewall,
                             icon: "flame.fill",
@@ -370,6 +415,25 @@ struct DashboardView: View {
         .cornerRadius(12)
     }
 
+    private var modeLine: String {
+        let mode = coordinator.activeMode ?? coordinator.settings.protectionMode
+        return l10n.t("حالت: ", "Mode: ") + mode.title(lang: coordinator.settings.language)
+    }
+
+    @ViewBuilder
+    private func banner(icon: String, color: Color, text: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: icon)
+                .foregroundColor(color)
+            Text(text)
+                .font(.caption)
+            Spacer()
+        }
+        .padding(10)
+        .background(color.opacity(0.14))
+        .cornerRadius(8)
+    }
+
     @ViewBuilder
     private func actionPill(active: Bool, icon: String, label: String) -> some View {
         HStack(spacing: 6) {
@@ -412,7 +476,11 @@ struct DashboardView: View {
     private var statusDescription: String {
         switch coordinator.protectionState {
         case .disarmed: return l10n.t("برای شروع، روی «قفل IP و فعال‌سازی کیل سوییچ» کلیک کنید. آرشیو IP در پس‌زمینه ثبت می‌شود.", "Click 'Lock IP & Arm' to start protection. IP archive is being logged in the background.")
-        case .armed: return l10n.t("هرگونه تغییر در IP یا شبکه Wi-Fi فوراً اقدامات کیل سوییچ را اجرا می‌کند.", "Any change in IP or Wi-Fi will immediately execute your Kill Switch actions.")
+        case .armed:
+            if coordinator.vpnLockPlan != nil {
+                return l10n.t("فایروال فقط ترافیک داخل VPN را عبور می‌دهد؛ اگر VPN قطع شود هیچ بسته‌ای خارج نمی‌شود.", "The firewall only passes traffic inside the VPN; if the VPN drops, nothing leaves the Mac.")
+            }
+            return l10n.t("هرگونه تغییر در IP یا شبکه Wi-Fi فوراً اقدامات کیل سوییچ را اجرا می‌کند.", "Any change in IP or Wi-Fi will immediately execute your Kill Switch actions.")
         case .triggered: return l10n.t("ترافیک برای جلوگیری از نشت IP مسدود شد. پس از اطمینان، اینترنت را بازگردانی کنید.", "Traffic was cut to prevent IP leakage. Restore when safe.")
         }
     }
