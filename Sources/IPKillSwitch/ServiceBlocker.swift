@@ -642,7 +642,6 @@ enum ServiceBlockCatalog {
 
 enum HostsBlockerHelper {
     static let hostsFilePath = "/etc/hosts"
-    static let tempHostsFilePath = "/tmp/ipkillswitch.hosts.tmp"
     static let startMarker = "# >>> IPKillSwitch Service Blocker START >>>"
     static let endMarker = "# <<< IPKillSwitch Service Blocker END <<<"
 
@@ -760,30 +759,6 @@ enum HostsBlockerHelper {
             output.removeLast()
         }
         return output.joined(separator: "\n") + "\n"
-    }
-
-    static func prepareTempHostsFile(blockedDomains: Set<String>) throws {
-        let current = (try? String(contentsOfFile: hostsFilePath, encoding: .utf8)) ?? "127.0.0.1 localhost\n::1 localhost\n"
-        let base = strippingManagedBlock(from: current)
-        let expanded = expandedDomains(from: blockedDomains)
-        let updated: String
-        if expanded.isEmpty {
-            updated = base
-        } else {
-            var blockLines = [
-                "",
-                startMarker,
-                "# Managed automatically by IPKillSwitch. Do not edit inside this block."
-            ]
-            for domain in expanded {
-                blockLines.append("0.0.0.0 \(domain)")
-                blockLines.append(":: \(domain)")
-            }
-            blockLines.append(endMarker)
-            blockLines.append("")
-            updated = base + blockLines.joined(separator: "\n")
-        }
-        try updated.write(toFile: tempHostsFilePath, atomically: true, encoding: .utf8)
     }
 
     static func resolveDomainsToIPs(_ domains: Set<String>) async -> Set<String> {
@@ -1005,8 +980,10 @@ final class ServiceBlockerController: ObservableObject {
     @Published var hasPendingChanges: Bool = false
     @Published var lastStatusMessage: String? = nil
 
-    private static let pfAnchor = "com.ipkillswitch.blocker"
-    private static let pfFile = "/tmp/ipkillswitch_blocker.pf.conf"
+    /// Loaded by the privileged helper as anchor "com.ipkillswitch.full/blocker"
+    /// (and its block-only copy under a kill-switch lock). Rules go to the helper
+    /// on stdin; nothing is written to /tmp.
+    private static let pfAnchor = "com.ipkillswitch.full/blocker"
 
     init() {
         let ud = UserDefaults.standard
@@ -1275,8 +1252,7 @@ final class ServiceBlockerController: ObservableObject {
     func generatePFRules(vpnInterfaces: [String], allowLAN: Bool) -> String {
         var lines: [String] = [
             "# IPKillSwitch AI/Gaming Blocker & Anti-Tunnel Guard",
-            "# Anchor: \(Self.pfAnchor)",
-            "set skip on lo0"
+            "# Anchor: \(Self.pfAnchor)"
         ]
 
         let validCIDRs = activeBlockedCIDRs.filter { HostsBlockerHelper.isValidIPOrCIDR($0) }.sorted()
@@ -1352,66 +1328,20 @@ final class ServiceBlockerController: ObservableObject {
         }
 
         let pfRules = generatePFRules(vpnInterfaces: vpnInterfaces, allowLAN: allowLAN)
-        do {
-            try pfRules.write(toFile: Self.pfFile, atomically: true, encoding: .utf8)
-            try HostsBlockerHelper.prepareTempHostsFile(blockedDomains: activeBlockedDomains)
-        } catch {
-            lastStatusMessage = error.localizedDescription
-            return
-        }
-
         let hasPFRules = !activeBlockedCIDRs.filter({ HostsBlockerHelper.isValidIPOrCIDR($0) }).isEmpty || antiTunnelLockdownActive
+        let domains = HostsBlockerHelper.expandedDomains(from: activeBlockedDomains)
 
-        // Try passwordless sudo first to avoid repeated admin prompts
-        var sudoOK = false
-        let pfSudoRes: (stdout: String, stderr: String, exitCode: Int32)
-        if hasPFRules {
-            pfSudoRes = await ThreatScannerService.runCommand(
-                "/usr/bin/sudo",
-                arguments: ["-n", "/sbin/pfctl", "-a", Self.pfAnchor, "-f", Self.pfFile]
-            )
-            if pfSudoRes.exitCode == 0 {
-                _ = await ThreatScannerService.runCommand("/usr/bin/sudo", arguments: ["-n", "/sbin/pfctl", "-e"])
-            }
-        } else {
-            pfSudoRes = await ThreatScannerService.runCommand(
-                "/usr/bin/sudo",
-                arguments: ["-n", "/sbin/pfctl", "-a", Self.pfAnchor, "-F", "all"]
-            )
-        }
-        if pfSudoRes.exitCode == 0 {
-            let cpRes = await ThreatScannerService.runCommand(
-                "/usr/bin/sudo",
-                arguments: ["-n", "/bin/cp", HostsBlockerHelper.tempHostsFilePath, HostsBlockerHelper.hostsFilePath]
-            )
-            if cpRes.exitCode == 0 {
-                _ = await ThreatScannerService.runCommand("/usr/bin/dscacheutil", arguments: ["-flushcache"])
-                _ = await ThreatScannerService.runCommand("/usr/bin/sudo", arguments: ["-n", "/usr/bin/killall", "-HUP", "mDNSResponder"])
-                sudoOK = true
-            }
-        }
+        // Both go through the privileged helper: it validates the rules (only
+        // table/block/pass) and the domain names before touching pf or /etc/hosts.
+        let (pfRes, hostsRes) = await Task.detached(priority: .userInitiated) {
+            let firewall = FirewallController.shared
+            let pf = hasPFRules ? firewall.setAnchor(.blocker, rules: pfRules) : firewall.clearAnchor(.blocker)
+            let hosts = pf.success ? firewall.setBlockedDomains(domains) : pf
+            return (pf, hosts)
+        }.value
 
-        let succeeded: Bool
-        let errorText: String
-        if sudoOK {
-            succeeded = true
-            errorText = ""
-        } else {
-            var commands: [String] = []
-            if hasPFRules {
-                commands.append("/sbin/pfctl -e 2>/dev/null || true")
-                commands.append("/sbin/pfctl -a \(Self.pfAnchor) -f \(Self.pfFile)")
-            } else {
-                commands.append("/sbin/pfctl -a \(Self.pfAnchor) -F all 2>/dev/null || true")
-            }
-            commands.append("/bin/cp \(HostsBlockerHelper.tempHostsFilePath) \(HostsBlockerHelper.hostsFilePath)")
-            commands.append("/usr/bin/dscacheutil -flushcache 2>/dev/null || true")
-            commands.append("/usr/bin/killall -HUP mDNSResponder 2>/dev/null || true")
-
-            let res = await ThreatScannerService.runPrivileged(commands.joined(separator: "; "))
-            succeeded = res.exitCode == 0
-            errorText = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
+        let succeeded = pfRes.success && hostsRes.success
+        let errorText = pfRes.success ? hostsRes.message : pfRes.message
 
         if succeeded {
             hasPendingChanges = false
@@ -1432,43 +1362,12 @@ final class ServiceBlockerController: ObservableObject {
         isApplying = true
         defer { isApplying = false }
 
-        let preparedHosts = (try? HostsBlockerHelper.prepareTempHostsFile(blockedDomains: [])) != nil
-
-        // Try passwordless sudo first
-        var sudoOK = false
-        let flushRes = await ThreatScannerService.runCommand(
-            "/usr/bin/sudo",
-            arguments: ["-n", "/sbin/pfctl", "-a", Self.pfAnchor, "-F", "all"]
-        )
-        if flushRes.exitCode == 0 {
-            if preparedHosts {
-                let cpRes = await ThreatScannerService.runCommand(
-                    "/usr/bin/sudo",
-                    arguments: ["-n", "/bin/cp", HostsBlockerHelper.tempHostsFilePath, HostsBlockerHelper.hostsFilePath]
-                )
-                if cpRes.exitCode == 0 {
-                    _ = await ThreatScannerService.runCommand("/usr/bin/dscacheutil", arguments: ["-flushcache"])
-                    _ = await ThreatScannerService.runCommand("/usr/bin/sudo", arguments: ["-n", "/usr/bin/killall", "-HUP", "mDNSResponder"])
-                    sudoOK = true
-                }
-            } else {
-                sudoOK = true
-            }
-        }
-
-        let succeeded: Bool
-        if sudoOK {
-            succeeded = true
-        } else {
-            var commands = ["/sbin/pfctl -a \(Self.pfAnchor) -F all 2>/dev/null || true"]
-            if preparedHosts {
-                commands.append("/bin/cp \(HostsBlockerHelper.tempHostsFilePath) \(HostsBlockerHelper.hostsFilePath)")
-                commands.append("/usr/bin/dscacheutil -flushcache 2>/dev/null || true")
-                commands.append("/usr/bin/killall -HUP mDNSResponder 2>/dev/null || true")
-            }
-            let res = await ThreatScannerService.runPrivileged(commands.joined(separator: "; "))
-            succeeded = res.exitCode == 0
-        }
+        let succeeded = await Task.detached(priority: .userInitiated) {
+            let firewall = FirewallController.shared
+            let pf = firewall.clearAnchor(.blocker)
+            let hosts = firewall.setBlockedDomains([])
+            return pf.success && hosts.success
+        }.value
 
         if succeeded {
             strictVPNOnlyGuard = false

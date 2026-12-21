@@ -1004,8 +1004,6 @@ final class ThreatMonitorController: ObservableObject {
 
     private let scanner = ThreatScannerService()
     private var timer: Timer?
-    private static let pfAnchor = "com.ipkillswitch.threats"
-    private static let pfFile = "/tmp/ipkillswitch_threats.pf.conf"
 
     var suspiciousCount: Int { connections.filter { $0.severity == .suspicious }.count }
     var criticalCount: Int { connections.filter { $0.severity == .critical }.count }
@@ -1126,44 +1124,22 @@ final class ThreatMonitorController: ObservableObject {
         await scanNow()
     }
 
+    /// Loads the blocklist through the privileged helper as anchor
+    /// "com.ipkillswitch.full/threats" (block rules only, also kept under a
+    /// kill-switch lock). Nothing is written to /tmp.
     private func applyThreatBlocklistToPF() async -> Bool {
         let valid = blockedIPs.filter { ThreatScannerService.isValidIP($0) }.sorted()
-        if valid.isEmpty {
-            let sudoRes = await ThreatScannerService.runCommand(
-                "/usr/bin/sudo",
-                arguments: ["-n", "/sbin/pfctl", "-a", Self.pfAnchor, "-F", "all"]
-            )
-            if sudoRes.exitCode == 0 {
-                return true
-            }
-            let res = await ThreatScannerService.runPrivileged("/sbin/pfctl -a \(Self.pfAnchor) -F all 2>/dev/null || true")
-            return res.exitCode == 0
-        }
         var lines = ["# IPKillSwitch Threat Blocklist"]
         for ip in valid {
             lines.append("block drop out quick to \(ip)")
             lines.append("block drop in quick from \(ip)")
         }
-        lines.append("")
-        do {
-            try lines.joined(separator: "\n").write(toFile: Self.pfFile, atomically: true, encoding: .utf8)
-        } catch {
-            return false
-        }
-
-        // Try passwordless sudo first to avoid repeated admin prompts
-        let sudoLoad = await ThreatScannerService.runCommand(
-            "/usr/bin/sudo",
-            arguments: ["-n", "/sbin/pfctl", "-a", Self.pfAnchor, "-f", Self.pfFile]
-        )
-        if sudoLoad.exitCode == 0 {
-            _ = await ThreatScannerService.runCommand("/usr/bin/sudo", arguments: ["-n", "/sbin/pfctl", "-e"])
-            return true
-        }
-
-        let cmd = "/sbin/pfctl -e 2>/dev/null || true; /sbin/pfctl -a \(Self.pfAnchor) -f \(Self.pfFile)"
-        let res = await ThreatScannerService.runPrivileged(cmd)
-        return res.exitCode == 0
+        let rules = lines.joined(separator: "\n") + "\n"
+        let res = await Task.detached(priority: .userInitiated) {
+            valid.isEmpty ? FirewallController.shared.clearAnchor(.threats)
+                          : FirewallController.shared.setAnchor(.threats, rules: rules)
+        }.value
+        return res.success
     }
 
     func killProcess(pid: Int32, name: String, l10n: L10n) async {

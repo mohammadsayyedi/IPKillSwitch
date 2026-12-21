@@ -35,6 +35,8 @@ final class AppCoordinator: ObservableObject {
     @Published var isPasswordlessFirewallReady: Bool = false
     @Published var firewallCurrentlyBlocked: Bool = false
     @Published var strictVPNOnlyActive: Bool = false
+    /// Last `helper status` read (nil when the helper is not installed).
+    @Published var helperStatus: HelperStatus?
     @Published var wifiCurrentlyTurnedOff: Bool = false
     @Published var launchAtLoginEnabled: Bool = false
     @Published var isSettingsUnlocked: Bool = false
@@ -87,6 +89,13 @@ final class AppCoordinator: ObservableObject {
     private var wakeObserver: NSObjectProtocol?
     private var backgroundActivity: NSObjectProtocol?
     private var isFastChecking = false
+    /// performCheck runs one at a time; calls arriving meanwhile are merged into one rerun.
+    private var checkInFlight = false
+    private var queuedCheck: (manual: Bool, pathChange: Bool)?
+    /// The Strict VPN-Only plan currently enforced by the helper.
+    private var lockedPlan: FirewallLockPlan?
+    private var lastFirewallVerify: Date?
+    private static let firewallVerifyInterval: TimeInterval = 10
     private var pendingFastRecheck = false
     private var currentWiFiDevice: String = "en0"
     private var hasRecordedInitial = false
@@ -224,7 +233,14 @@ final class AppCoordinator: ObservableObject {
         startCompanyIPFeedAutoUpdateLoop()
 
         Task {
+            let adoptStrictLock = await restoreLockStateFromHelper()
             await performCheck(isManual: false, triggeredByPathChange: false)
+            if adoptStrictLock && protectionState == .disarmed {
+                // A Strict VPN-Only lock survived a crash or restart: keep it and arm on top of it.
+                baselineSnapshot = snapshot
+                protectionState = .armed
+                didAutoArm = true
+            }
             if settings.autoArmOnLaunch && !didAutoArm && protectionState == .disarmed {
                 didAutoArm = true
                 armProtection()
@@ -427,7 +443,28 @@ final class AppCoordinator: ObservableObject {
         } while pendingFastRecheck
     }
 
+    /// Runs one check at a time. The path monitor, the polling timer, wake and
+    /// manual refresh used to start overlapping checks that compared against a
+    /// half-updated snapshot; now a call during a check is merged into one rerun.
     func performCheck(isManual: Bool, triggeredByPathChange: Bool) async {
+        if checkInFlight {
+            let prev = queuedCheck
+            queuedCheck = (manual: isManual || (prev?.manual ?? false),
+                           pathChange: triggeredByPathChange || (prev?.pathChange ?? false))
+            return
+        }
+        checkInFlight = true
+        defer { checkInFlight = false }
+        var next: (manual: Bool, pathChange: Bool)? = (isManual, triggeredByPathChange)
+        while let request = next {
+            queuedCheck = nil
+            await performCheckOnce(isManual: request.manual, triggeredByPathChange: request.pathChange)
+            await verifyFirewallLockIfNeeded(force: request.pathChange)
+            next = queuedCheck
+        }
+    }
+
+    private func performCheckOnce(isManual: Bool, triggeredByPathChange: Bool) async {
         // When triggered, only evaluate Smart Auto-Restore if enabled (unless manual refresh)
         if protectionState == .triggered && !isManual {
             if settings.smartAutoRestore, let baseline = baselineSnapshot {
@@ -525,8 +562,37 @@ final class AppCoordinator: ObservableObject {
             }
         }
 
-        // 2. Fetch Public IP
-        let fetchedPublicIP = await inspector.fetchPublicIP()
+        // 2. Public IPv4: parallel consensus of three IPv4-only services.
+        var consensus = await inspector.fetchPublicIPv4Consensus()
+        if protectionState == .armed, !isInVPNConnectGracePeriod, settings.triggerOnPublicIPChange,
+           let baseline = baselineSnapshot, baseline.publicIP != "—" {
+            var verdict = await publicIPVerdict(baseline: baseline.publicIP, consensus: consensus, localInfo: localInfo, isRecheck: false)
+            if verdict == .recheck {
+                consensus = await inspector.fetchPublicIPv4Consensus()
+                verdict = await publicIPVerdict(baseline: baseline.publicIP, consensus: consensus, localInfo: localInfo, isRecheck: true)
+            }
+            if protectionState == .armed {
+                switch verdict {
+                case .changed(let newIP):
+                    snapshot.publicIP = newIP
+                    let reason = l10n.t(
+                        "تغییر IP عمومی از \(baseline.publicIP) به \(newIP)",
+                        "Public IP changed from \(baseline.publicIP) to \(newIP)"
+                    )
+                    executeKillSwitch(reason: reason, eventType: .publicIPChanged, previousPublicIP: baseline.publicIP)
+                    return
+                case .vpnExitRotated(let newIP):
+                    baselineSnapshot?.publicIP = newIP
+                    appendArchive(eventType: .publicIPChanged, previousPublicIP: baseline.publicIP, triggered: false, actions: [],
+                                  note: l10n.t("آدرس خروجی VPN عوض شد؛ قفل VPN-Only فعال است، نشتی نیست",
+                                               "VPN exit address rotated under the Strict VPN-Only lock (not a leak)"))
+                case .unchanged, .recheck:
+                    break
+                }
+            }
+        }
+        var fetchedPublicIP = consensus.displayValue
+        if case .conflicting = consensus { fetchedPublicIP = nil }  // never adopt a disputed value
         if let newIP = fetchedPublicIP {
             let oldIP = snapshot.publicIP
             let oldCountry = snapshot.country
@@ -576,16 +642,8 @@ final class AppCoordinator: ObservableObject {
                         baseline: baseline,
                         newPublicIP: newIP
                     )
-                } else if settings.triggerOnPublicIPChange,
-                          newIP != baseline.publicIP,
-                          !settings.trustedPublicIPs.contains(newIP) {
-                    let reason = l10n.t(
-                        "تغییر IP عمومی از \(baseline.publicIP) به \(newIP)",
-                        "Public IP changed from \(baseline.publicIP) to \(newIP)"
-                    )
-                    executeKillSwitch(reason: reason, eventType: .publicIPChanged, previousPublicIP: baseline.publicIP)
-                    return
                 }
+                // Changes against a known baseline were decided above (consensus + recheck).
             }
 
             // 4. Archive logging for normal observations
@@ -606,7 +664,7 @@ final class AppCoordinator: ObservableObject {
                 if settings.autoCheckDNSLeakOnIPChange && !firewallCurrentlyBlocked {
                     runDNSLeakTest()
                 }
-            } else if previousSnapshot.wifiSSID != "—" && previousSnapshot.wifiSSID != localInfo.wifiSSID {
+            } else if previousSnapshot.wifiSSID != "—" && localInfo.wifiSSID != "—" && previousSnapshot.wifiSSID != localInfo.wifiSSID {
                 appendArchive(eventType: .wifiChanged, previousPublicIP: nil, triggered: false, actions: [], note: "\(previousSnapshot.wifiSSID) → \(localInfo.wifiSSID)")
             } else if previousSnapshot.gatewayIP != "—" && localInfo.gatewayIP != "—" && previousSnapshot.gatewayIP != localInfo.gatewayIP {
                 appendArchive(eventType: .gatewayChanged, previousPublicIP: nil, triggered: false, actions: [], note: "Gateway: \(previousSnapshot.gatewayIP) → \(localInfo.gatewayIP)")
@@ -628,6 +686,7 @@ final class AppCoordinator: ObservableObject {
     private func evaluateLocalTriggers(baseline: NetworkSnapshot, current: LocalNetworkInfo) -> (reason: String, eventType: IPEventType)? {
         if settings.triggerOnWiFiChange,
            baseline.wifiSSID != "—",
+           current.wifiSSID != "—",  // SSID unreadable right now is not a network change
            current.wifiSSID != baseline.wifiSSID,
            current.wifiSSID != "Wi-Fi Off",
            !settings.trustedWiFiSSIDs.contains(current.wifiSSID) {
@@ -731,14 +790,25 @@ final class AppCoordinator: ObservableObject {
                     "Strict VPN-Only is enabled but no active VPN tunnel was detected; standard protection armed."
                 )
             } else {
-                Task.detached(priority: .userInitiated) { [engine] in
-                    let res = engine.enableStrictVPNOnlyFirewall(vpnInterfaces: vpnIfaces, settings: currentSettings)
+                // VPN server(s): what macOS publishes for the VPN service, /32 host
+                // routes of the VPN client, and addresses entered by hand.
+                let manual = settings.strictVPNServerIPs + [serviceBlocker.allowedVPNServerIP]
+                Task.detached(priority: .userInitiated) { [engine, inspector] in
+                    let endpoints = inspector.vpnServerAddresses()
+                        + KillSwitchEngine.detectVPNEndpointHostRoutes()
+                        + manual.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    let res = engine.enableStrictVPNOnlyFirewall(vpnInterfaces: vpnIfaces, endpoints: endpoints, settings: currentSettings)
                     await MainActor.run { [weak self] in
                         guard let self else { return }
-                        if res.success {
+                        if res.success, self.protectionState == .armed {
                             self.strictVPNOnlyActive = true
                             self.firewallCurrentlyBlocked = true
+                            self.lockedPlan = res.plan
+                            self.lastFirewallVerify = Date()
                             self.lastActionsTaken = [res.message]
+                        } else if res.success {
+                            // Disarmed or triggered while the lock was being applied.
+                            Task.detached { [engine] in _ = engine.unblockFirewall() }
                         } else {
                             self.lastError = res.message
                         }
@@ -775,13 +845,21 @@ final class AppCoordinator: ObservableObject {
         baselineSnapshot = nil
         lastTriggerReason = nil
         lastError = nil
-        strictVPNOnlyActive = false
 
         if shouldUnblockPF {
             Task.detached(priority: .userInitiated) { [engine] in
-                _ = engine.unblockFirewall()
+                let res = engine.unblockFirewall()
                 await MainActor.run { [weak self] in
-                    self?.firewallCurrentlyBlocked = false
+                    guard let self else { return }
+                    if res.success {
+                        self.firewallCurrentlyBlocked = false
+                        self.strictVPNOnlyActive = false
+                        self.lockedPlan = nil
+                    } else {
+                        // The lock is still in place (no leak), but say so instead of
+                        // pretending the firewall was released.
+                        self.lastError = self.l10n.t("برداشتن قفل فایروال ناموفق بود: ", "Could not release the firewall lock: ") + res.error
+                    }
                 }
             }
         }
@@ -897,7 +975,15 @@ final class AppCoordinator: ObservableObject {
             let finalActions = allActions
             await MainActor.run { [weak self] in
                 guard let self else { return }
+                if !res.firewallRestored {
+                    // pf is still blocking: stay in the triggered state instead of
+                    // reporting a restore that did not happen.
+                    self.lastActionsTaken = finalActions
+                    self.lastError = res.errors.joined(separator: " | ")
+                    return
+                }
                 self.firewallCurrentlyBlocked = false
+                self.lockedPlan = nil
                 self.strictVPNOnlyActive = false
                 self.wifiCurrentlyTurnedOff = false
                 self.lastKilledAppURLs = []
@@ -955,11 +1041,81 @@ final class AppCoordinator: ObservableObject {
 
     func refreshFirewallPrivilegeStatus() {
         Task.detached { [engine] in
-            let ready = engine.isPasswordlessFirewallConfigured()
+            let status = engine.firewallStatus()
+            let ready = status?.helperVersion == FirewallController.expectedHelperVersion
             await MainActor.run { [weak self] in
                 self?.isPasswordlessFirewallReady = ready
+                self?.helperStatus = status
             }
         }
+    }
+
+    // MARK: - Firewall lock verification (tamper detection) and restart recovery
+
+    /// Asks the helper whether its lock is still loaded. Runs at most every 10 s,
+    /// and right away after a network change. If someone reloaded pf or disabled
+    /// it, a triggered block is put back, and an armed Strict VPN-Only lock fires
+    /// the kill switch (which applies a full block).
+    private func verifyFirewallLockIfNeeded(force: Bool) async {
+        guard firewallCurrentlyBlocked || strictVPNOnlyActive else { return }
+        if !force, let last = lastFirewallVerify, Date().timeIntervalSince(last) < Self.firewallVerifyInterval { return }
+        lastFirewallVerify = Date()
+        let status = await Task.detached { [engine] in engine.firewallStatus() }.value
+        guard let status else { return }  // helper not installed: cannot check without a prompt
+        helperStatus = status
+        guard !status.lockActive else { return }
+
+        if protectionState == .triggered && firewallCurrentlyBlocked {
+            let currentSettings = settings
+            let res = await Task.detached {
+                FirewallController.shared.lock(.block(allowLAN: currentSettings.allowLANInFirewall,
+                                                      blockIPv6: currentSettings.blockIPv6InFirewall,
+                                                      persist: currentSettings.persistLockAcrossReboot))
+            }.value
+            appendArchive(eventType: .killSwitchTriggered, previousPublicIP: nil, triggered: true,
+                          actions: [res.success ? "pf block re-applied" : "pf block re-apply failed: \(res.message)"],
+                          note: l10n.t("قوانین فایروال از بیرون برداشته شده بود", "Firewall rules had been removed externally"))
+        } else if protectionState == .armed && strictVPNOnlyActive {
+            strictVPNOnlyActive = false
+            lockedPlan = nil
+            executeKillSwitch(
+                reason: l10n.t("قوانین فایروال VPN-Only از بیرون حذف شد", "Strict VPN-Only firewall rules were removed externally"),
+                eventType: .killSwitchTriggered,
+                previousPublicIP: snapshot.publicIP
+            )
+        }
+    }
+
+    /// At launch: if the helper still holds a lock (crash, or reboot with the boot
+    /// guard), reflect it instead of showing "disarmed" over a blocked network.
+    /// Returns true when a Strict VPN-Only lock should be adopted as armed.
+    private func restoreLockStateFromHelper() async -> Bool {
+        let status = await Task.detached { [engine] in engine.firewallStatus() }.value
+        helperStatus = status
+        guard let status, status.lockActive else { return false }
+        firewallCurrentlyBlocked = true
+        lastFirewallVerify = Date()
+        if status.mode == "vpn" {
+            strictVPNOnlyActive = true
+            return true
+        }
+        protectionState = .triggered
+        lastTriggerReason = l10n.t("قفل فایروال از قبل (پیش از اجرای برنامه یا ری‌استارت) فعال است",
+                                   "The firewall lock was already active (from before the app started or a restart)")
+        return false
+    }
+
+    /// The public IPv4 decision. A verified Strict VPN-Only lock is only asked for
+    /// when the answer would otherwise fire, so normal checks cost no extra call.
+    private func publicIPVerdict(baseline: String, consensus: ConsensusResult, localInfo: LocalNetworkInfo, isRecheck: Bool) async -> PublicIPVerdict {
+        let plain = PublicIPVerdict.evaluate(baseline: baseline, observation: consensus, trusted: settings.trustedPublicIPs,
+                                             isRecheck: isRecheck, tunnelEnforced: false)
+        guard strictVPNOnlyActive, let plan = lockedPlan, plain != .unchanged,
+              let egress = localInfo.activeVPNInterface, plan.tunnels.contains(egress) else { return plain }
+        let status = await Task.detached { [engine] in engine.firewallStatus() }.value
+        guard let status, status.lockActive, status.mode == "vpn" else { return plain }
+        return PublicIPVerdict.evaluate(baseline: baseline, observation: consensus, trusted: settings.trustedPublicIPs,
+                                        isRecheck: isRecheck, tunnelEnforced: true)
     }
 
     func setupPasswordlessFirewall() {

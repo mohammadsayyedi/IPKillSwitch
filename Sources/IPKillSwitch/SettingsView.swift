@@ -77,7 +77,36 @@ struct SettingsView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(l10n.t("حالت سخت‌گیرانه VPN-Only در فایروال pf (Zero-Leak واقعی)", "Strict VPN-Only Mode in pf Firewall (Zero-Leak)"))
                                     .fontWeight(.medium)
-                                Text(l10n.t("از لحظه قفل کردن، فقط ترافیک داخل تونل VPN اجازه عبور دارد و هنگام سوییچ Wi-Fi حتی ۱ میلی‌ثانیه هم نشت رخ نمی‌دهد", "Blocks all non-tunnel traffic immediately on arm — zero packet leak during Wi-Fi switches"))
+                                Text(l10n.t("از لحظه قفل کردن، فقط تونل VPN و خود سرور VPN باز است؛ DNS بیرون از تونل هم بسته می‌شود. اگر VPN قطع شود هیچ بسته‌ای با IP واقعی خارج نمی‌شود", "From arming on, only the VPN tunnel and the VPN server are reachable and DNS outside the tunnel is dropped. If the VPN drops, no packet leaves with your real IP"))
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+
+                        if coordinator.settings.strictVPNOnlyMode {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(l10n.t("IP سرور VPN (اختیاری، اگر خودکار پیدا نشد)", "VPN server IPs (optional, if not detected automatically)"))
+                                    .font(.caption)
+                                TextField("203.0.113.10, 2001:db8::1", text: Binding(
+                                    get: { coordinator.settings.strictVPNServerIPs.joined(separator: ", ") },
+                                    set: { coordinator.settings.strictVPNServerIPs = $0.split(whereSeparator: { $0 == "," || $0 == " " }).map(String.init) }
+                                ))
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(.caption, design: .monospaced))
+                                Text(l10n.t("سرور به‌صورت خودکار از تنظیمات VPN مک (ServerAddress) و مسیرهای میزبان خوانده می‌شود", "Detected automatically from the macOS VPN service (ServerAddress) and host routes"))
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                            }
+                            .padding(.leading, 20)
+                        }
+
+                        Divider()
+
+                        Toggle(isOn: $coordinator.settings.persistLockAcrossReboot) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(l10n.t("حفظ قفل فایروال بعد از ری‌استارت", "Keep the firewall lock across restarts"))
+                                    .fontWeight(.medium)
+                                Text(l10n.t("قفل پیش از ورود کاربر و پیش از اجرای برنامه دوباره اعمال می‌شود (نیاز به helper)", "Re-applied at boot, before login and before the app starts (needs the helper)"))
                                     .font(.caption)
                                     .foregroundColor(.secondary)
                             }
@@ -379,8 +408,10 @@ struct SettingsView: View {
                                         .foregroundColor(coordinator.isPasswordlessFirewallReady ? .green : .orange)
                                     Text(
                                         coordinator.isPasswordlessFirewallReady
-                                        ? l10n.t("فایروال آنی بدون رمز فعال است (اجرا در کمتر از ۲۰ میلی‌ثانیه)", "Instant passwordless firewall ready (<20ms)")
-                                        : l10n.t("برای قطع آنی بدون پنجره رمز، یک‌بار دسترسی فایروال بدهید", "Authorize pfctl once for instant zero-prompt blocking")
+                                        ? l10n.t("helper فایروال نصب است: قطع آنی بدون پنجره رمز، تشخیص دستکاری و حفظ قفل بعد از ری‌استارت", "Firewall helper installed: instant blocking without a prompt, tamper detection, lock kept across restarts")
+                                        : (FirewallController.shared.isHelperInstalled
+                                           ? l10n.t("helper قدیمی است؛ یک‌بار دوباره نصب کنید", "The firewall helper is outdated; install it again")
+                                           : l10n.t("یک‌بار helper فایروال را نصب کنید (فقط همان یک فایل اجازه‌ی اجرا بدون رمز می‌گیرد، نه pfctl)", "Install the firewall helper once (only that one file may run without a password, not pfctl)"))
                                     )
                                     .font(.caption)
                                     .foregroundColor(.secondary)

@@ -340,7 +340,8 @@ struct AppSettings: Codable, Equatable {
     var triggerOnWiFiChange: Bool = true
     var triggerOnGatewayChange: Bool = true
     var triggerOnDNSChange: Bool = true
-    var triggerOnVPNDrop: Bool = false
+    /// On by default since 3.5.0 (new installs): a VPN drop is the most common leak.
+    var triggerOnVPNDrop: Bool = true
     var triggerOnSystemProxyChange: Bool = false
     var checkIntervalSeconds: Double = 5.0
 
@@ -349,6 +350,11 @@ struct AppSettings: Codable, Equatable {
     var allowLANInFirewall: Bool = true
     var strictVPNOnlyMode: Bool = false
     var blockIPv6InFirewall: Bool = true
+    /// The pf lock survives a restart: the helper's boot guard re-applies it before login.
+    var persistLockAcrossReboot: Bool = true
+    /// VPN server addresses entered by hand for Strict VPN-Only, used next to the
+    /// automatically detected ones (SystemConfiguration ServerAddress, host routes).
+    var strictVPNServerIPs: [String] = []
     var flushStatesAndDNS: Bool = true
     var requireTouchIDToUnlock: Bool = false
     var actionTurnOffWiFi: Bool = true
@@ -400,13 +406,15 @@ struct AppSettings: Codable, Equatable {
         triggerOnWiFiChange = try c.decodeIfPresent(Bool.self, forKey: .triggerOnWiFiChange) ?? true
         triggerOnGatewayChange = try c.decodeIfPresent(Bool.self, forKey: .triggerOnGatewayChange) ?? true
         triggerOnDNSChange = try c.decodeIfPresent(Bool.self, forKey: .triggerOnDNSChange) ?? true
-        triggerOnVPNDrop = try c.decodeIfPresent(Bool.self, forKey: .triggerOnVPNDrop) ?? false
+        triggerOnVPNDrop = try c.decodeIfPresent(Bool.self, forKey: .triggerOnVPNDrop) ?? true
         triggerOnSystemProxyChange = try c.decodeIfPresent(Bool.self, forKey: .triggerOnSystemProxyChange) ?? false
         checkIntervalSeconds = try c.decodeIfPresent(Double.self, forKey: .checkIntervalSeconds) ?? 5.0
         actionBlockFirewall = try c.decodeIfPresent(Bool.self, forKey: .actionBlockFirewall) ?? true
         allowLANInFirewall = try c.decodeIfPresent(Bool.self, forKey: .allowLANInFirewall) ?? true
         strictVPNOnlyMode = try c.decodeIfPresent(Bool.self, forKey: .strictVPNOnlyMode) ?? false
         blockIPv6InFirewall = try c.decodeIfPresent(Bool.self, forKey: .blockIPv6InFirewall) ?? true
+        persistLockAcrossReboot = try c.decodeIfPresent(Bool.self, forKey: .persistLockAcrossReboot) ?? true
+        strictVPNServerIPs = try c.decodeIfPresent([String].self, forKey: .strictVPNServerIPs) ?? []
         flushStatesAndDNS = try c.decodeIfPresent(Bool.self, forKey: .flushStatesAndDNS) ?? true
         requireTouchIDToUnlock = try c.decodeIfPresent(Bool.self, forKey: .requireTouchIDToUnlock) ?? false
         actionTurnOffWiFi = try c.decodeIfPresent(Bool.self, forKey: .actionTurnOffWiFi) ?? true

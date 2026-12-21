@@ -28,6 +28,11 @@ mkdir -p "$APP_BUNDLE/Contents/Resources"
 
 cp "$ICNS_PATH" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 
+# Privileged helper: ships inside the bundle; "Install helper" in Settings copies
+# it to a root-owned location (see docs/TECHNICAL.md).
+bash -n "$SCRIPT_DIR/Resources/ipkillswitch-pf-helper.sh"
+install -m 755 "$SCRIPT_DIR/Resources/ipkillswitch-pf-helper.sh" "$APP_BUNDLE/Contents/Resources/ipkillswitch-pf-helper.sh"
+
 echo "Compiling Swift sources..."
 swiftc -O \
   -target arm64-apple-macosx13.0 \
