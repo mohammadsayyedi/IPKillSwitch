@@ -204,4 +204,82 @@ struct VPNDisconnectTests {
             current: droppedSnapshot
         ))
     }
+
+    @Test("Regression: baseline promotion resets stale pre-VPN public IP and syncs DNS/gateway to prevent initial connect false trigger")
+    func testBaselinePromotionResetsStalePreVPNFields() {
+        let preVPNBaseline = NetworkSnapshot(
+            publicIP: "198.51.100.10",
+            localIP: "192.168.1.50",
+            gatewayIP: "192.168.1.1",
+            dnsServers: ["192.168.1.1"],
+            interfaceName: "en0",
+            vpnActive: false,
+            vpnInterfaces: [],
+            activeVPNInterface: nil
+        )
+        let vpnRoute = VPNRouteSnapshot(vpnInterfaces: ["utun5"], defaultRouteInterface: "utun5")
+        let vpnLocal = LocalNetworkInfo(
+            localIP: "10.8.0.2",
+            gatewayIP: "10.8.0.1",
+            dnsServers: ["1.1.1.1", "8.8.8.8"],
+            interfaceName: "utun5",
+            wifiSSID: "HomeWiFi",
+            wifiDevice: "en0",
+            vpnActive: true,
+            vpnInterfaces: ["utun5"],
+            activeVPNInterface: "utun5",
+            systemProxy: SystemProxyInfo()
+        )
+
+        let promoted = VPNRouteAnalyzer.promoteBaselineIfVPNConnected(
+            baseline: preVPNBaseline,
+            current: vpnRoute,
+            localInfo: vpnLocal
+        )
+
+        #expect(promoted.vpnActive == true)
+        #expect(promoted.activeVPNInterface == "utun5")
+        #expect(promoted.publicIP == "—")
+        #expect(promoted.dnsServers == ["1.1.1.1", "8.8.8.8"])
+        #expect(promoted.gatewayIP == "10.8.0.1")
+        #expect(promoted.localIP == "10.8.0.2")
+    }
+
+    @Test("Regression: transient route flicker and utun handoff during connect grace window do not trigger flapping, then real drop triggers")
+    func testConnectGracePeriodPreventsFlappingThenTriggersOnRealDrop() {
+        let initialPromoted = NetworkSnapshot(
+            publicIP: "—",
+            vpnActive: true,
+            vpnInterfaces: ["utun4"],
+            activeVPNInterface: "utun4"
+        )
+
+        // 1. Transient route flicker during VPN handshake (grace window active) must NOT trigger
+        let transientFlicker = VPNRouteSnapshot(vpnInterfaces: [], defaultRouteInterface: "en0")
+        #expect(!VPNRouteAnalyzer.didVPNRouteDrop(
+            baselineVPNActive: initialPromoted.vpnActive,
+            baselineActiveVPNInterface: initialPromoted.activeVPNInterface,
+            current: transientFlicker,
+            isWithinConnectGracePeriod: true
+        ))
+
+        // 2. VPN settles onto utun5 and gets its VPN public IP during grace window -> synced into baseline
+        let settledRoute = VPNRouteSnapshot(vpnInterfaces: ["utun5"], defaultRouteInterface: "utun5")
+        let settledBaseline = VPNRouteAnalyzer.syncBaselineDuringStabilization(
+            baseline: initialPromoted,
+            routeSnapshot: settledRoute,
+            newPublicIP: "203.0.113.77"
+        )
+        #expect(settledBaseline.activeVPNInterface == "utun5")
+        #expect(settledBaseline.publicIP == "203.0.113.77")
+
+        // 3. After grace window ends, a real VPN drop MUST trigger Kill Switch immediately
+        let realDrop = VPNRouteSnapshot(vpnInterfaces: ["utun5"], defaultRouteInterface: "en0")
+        #expect(VPNRouteAnalyzer.didVPNRouteDrop(
+            baselineVPNActive: settledBaseline.vpnActive,
+            baselineActiveVPNInterface: settledBaseline.activeVPNInterface,
+            current: realDrop,
+            isWithinConnectGracePeriod: false
+        ))
+    }
 }
