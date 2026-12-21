@@ -5,7 +5,7 @@
 #   * every malformed / injected argument is rejected with exit code 2
 #   * privileged verbs refuse to run without root (exit code 3)
 #
-# Run: bash tests/helper_tests.sh
+# Run: bash Tests/helper_tests.sh
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

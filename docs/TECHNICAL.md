@@ -42,7 +42,7 @@ Sources/
     *View.swift            رابط کاربری SwiftUI
 Resources/
   ipkillswitch-pf-helper.sh  تنها کدی که با دسترسی root اجرا می‌شود
-tests/
+Tests/
   run_all.sh               اجرای همه‌ی تست‌های بدون root
   helper_tests.sh          تست‌های helper
   integration_leak_test.sh تست نشت روی شبکه‌ی واقعی (نیاز به sudo)
@@ -270,9 +270,9 @@ load anchor "com.apple" from "/etc/pf.anchors/com.apple"
 | مجموعه | تعداد | اجرا | چه چیزی را ثابت می‌کند |
 |---|---|---|---|
 | تست‌های واحد Swift | ۶۵ تست، ۸ suite (با موارد پارامتری بیشتر) | `swift test` | قوانین trigger، اجماع، CIDR و IPv6، اعتبارسنجی طرح pf و رد تزریق، parser، مهاجرت تنظیمات، ذخیره‌ی اتمیک و قرنطینه، CSV |
-| تست‌های helper | ۵۴ | `bash tests/helper_tests.sh` | هر ruleset تولیدشده با گرامر واقعی pf (`pfctl -n`) تجزیه می‌شود؛ ترتیب قوانین؛ پایان با block-all؛ همه‌ی pass ها `quick` هستند؛ هیچ pass ای `to any` ندارد؛ ۲۲ ورودی نامعتبر یا تزریقی رد می‌شوند؛ فعل‌های root بدون root اجرا نمی‌شوند |
-| همه با هم | | `bash tests/run_all.sh` | به‌علاوه‌ی syntax همه‌ی اسکریپت‌ها |
-| تست نشت روی شبکه‌ی واقعی | ۱۵ بررسی | `sudo bash tests/integration_leak_test.sh` | مسدود بودن IPv4/IPv6/DNS، دسترسی LAN، قطع دانلود در حال اجرا، تشخیص دستکاری، قفل VPN (دور زدن از en0 بسته است)، برگشت وضعیت pf |
+| تست‌های helper | ۵۴ | `bash Tests/helper_tests.sh` | هر ruleset تولیدشده با گرامر واقعی pf (`pfctl -n`) تجزیه می‌شود؛ ترتیب قوانین؛ پایان با block-all؛ همه‌ی pass ها `quick` هستند؛ هیچ pass ای `to any` ندارد؛ ۲۲ ورودی نامعتبر یا تزریقی رد می‌شوند؛ فعل‌های root بدون root اجرا نمی‌شوند |
+| همه با هم | | `bash Tests/run_all.sh` | به‌علاوه‌ی syntax همه‌ی اسکریپت‌ها |
+| تست نشت روی شبکه‌ی واقعی | ۱۵ بررسی | `sudo bash Tests/integration_leak_test.sh` | مسدود بودن IPv4/IPv6/DNS، دسترسی LAN، قطع دانلود در حال اجرا، تشخیص دستکاری، قفل VPN (دور زدن از en0 بسته است)، برگشت وضعیت pf |
 | تشخیص زنده | | `IPKillSwitch.app/Contents/MacOS/IPKillSwitch --diagnose` | آنچه برنامه از شبکه می‌بیند، به‌صورت JSON |
 
 **وضعیت اجرای تست‌ها هنگام انتشار این نسخه:**

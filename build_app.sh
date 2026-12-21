@@ -21,7 +21,7 @@ export SWIFT_MODULE_CACHE_PATH="$CACHE_DIR"
 # 0. Tests: a release is only built from a tree whose tests pass.
 if [[ "${SKIP_TESTS:-0}" != "1" ]]; then
   echo "Running tests..."
-  bash "$SCRIPT_DIR/tests/run_all.sh"
+  bash "$SCRIPT_DIR/Tests/run_all.sh"
 fi
 
 # 1. App icon

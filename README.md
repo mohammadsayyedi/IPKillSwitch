@@ -24,8 +24,8 @@ sudo ./restore_network.sh
 ## تست
 
 ```bash
-bash tests/run_all.sh                          # تست‌های واحد، helper و syntax (بدون root)
-sudo bash tests/integration_leak_test.sh       # تست نشت روی شبکه‌ی واقعی (حدود ۱ دقیقه قطعی اینترنت)
+bash Tests/run_all.sh                          # تست‌های واحد، helper و syntax (بدون root)
+sudo bash Tests/integration_leak_test.sh       # تست نشت روی شبکه‌ی واقعی (حدود ۱ دقیقه قطعی اینترنت)
 .build/debug/IPKillSwitch --diagnose           # آنچه برنامه از شبکه می‌بیند، به‌صورت JSON
 ```
 

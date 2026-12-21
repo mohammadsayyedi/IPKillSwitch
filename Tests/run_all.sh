@@ -12,11 +12,11 @@ swift test
 
 echo
 echo "### 2/3 Helper tests"
-bash tests/helper_tests.sh
+bash Tests/helper_tests.sh
 
 echo
 echo "### 3/3 Script syntax"
-for f in build_app.sh restore_network.sh tests/*.sh Resources/*.sh; do
+for f in build_app.sh restore_network.sh Tests/*.sh Resources/*.sh; do
   bash -n "$f" && echo "  ok   $f"
 done
 

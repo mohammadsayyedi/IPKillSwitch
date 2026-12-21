@@ -2,7 +2,7 @@
 # Real-network leak test for the pf helper. Needs root because it loads pf rules.
 # It always unlocks on exit (even on Ctrl-C). Expect ~1 minute without internet.
 #
-#   sudo bash tests/integration_leak_test.sh
+#   sudo bash Tests/integration_leak_test.sh
 #
 # Connect your VPN first to also run the VPN Lock section.
 set -uo pipefail
