@@ -92,6 +92,17 @@ final class AppCoordinator: ObservableObject {
     private var hasRecordedInitial = false
     private var didAutoArm = false
     private var pendingAutoArmOnVPNReconnect = false
+    private var vpnConnectGraceUntil: Date? = nil
+    private static let vpnConnectGraceDuration: TimeInterval = 5.0
+
+    private var isInVPNConnectGracePeriod: Bool {
+        guard let until = vpnConnectGraceUntil else { return false }
+        return Date() < until
+    }
+
+    private func beginVPNConnectStabilizationWindow(seconds: TimeInterval = AppCoordinator.vpnConnectGraceDuration) {
+        vpnConnectGraceUntil = Date().addingTimeInterval(seconds)
+    }
 
     private let appSupportURL: URL
     private let settingsURL: URL
@@ -365,13 +376,24 @@ final class AppCoordinator: ObservableObject {
             snapshot.systemProxy = proxyInfo
 
             // If armed before VPN connected, promote baseline once an active VPN tunnel comes up
+            let currentBaseline = baselineSnapshot ?? baseline
             let promotedBaseline = VPNRouteAnalyzer.promoteBaselineIfVPNConnected(
-                baseline: baseline,
+                baseline: currentBaseline,
                 current: routeSnapshot
             )
-            if promotedBaseline.vpnActive != baseline.vpnActive ||
-               promotedBaseline.activeVPNInterface != baseline.activeVPNInterface {
+            if !currentBaseline.vpnActive && promotedBaseline.vpnActive {
                 baselineSnapshot = promotedBaseline
+                beginVPNConnectStabilizationWindow()
+            }
+
+            let inGrace = isInVPNConnectGracePeriod
+            if inGrace, let active = baselineSnapshot {
+                var synced = VPNRouteAnalyzer.syncBaselineDuringStabilization(
+                    baseline: active,
+                    routeSnapshot: routeSnapshot
+                )
+                synced.systemProxy = proxyInfo
+                baselineSnapshot = synced
             }
 
             let activeBaseline = baselineSnapshot ?? promotedBaseline
@@ -379,7 +401,8 @@ final class AppCoordinator: ObservableObject {
                VPNRouteAnalyzer.didVPNRouteDrop(
                    baselineVPNActive: activeBaseline.vpnActive,
                    baselineActiveVPNInterface: activeBaseline.activeVPNInterface,
-                   current: routeSnapshot
+                   current: routeSnapshot,
+                   isWithinConnectGracePeriod: inGrace
                ) {
                 let prevIface = activeBaseline.activeVPNInterface ?? activeBaseline.vpnInterfaces.joined(separator: ", ")
                 let defRoute = routeSnapshot.defaultRouteInterface ?? "none"
@@ -391,11 +414,12 @@ final class AppCoordinator: ObservableObject {
                 return
             }
 
-            if settings.triggerOnSystemProxyChange,
-               baseline.systemProxy.signature != proxyInfo.signature {
+            if !inGrace,
+               settings.triggerOnSystemProxyChange,
+               activeBaseline.systemProxy.signature != proxyInfo.signature {
                 let reason = l10n.t(
-                    "پروکسی سیستم تغییر کرد یا قطع شد (\(baseline.systemProxy.summary) → \(proxyInfo.summary))",
-                    "System Proxy changed/dropped (\(baseline.systemProxy.summary) → \(proxyInfo.summary))"
+                    "پروکسی سیستم تغییر کرد یا قطع شد (\(activeBaseline.systemProxy.summary) → \(proxyInfo.summary))",
+                    "System Proxy changed/dropped (\(activeBaseline.systemProxy.summary) → \(proxyInfo.summary))"
                 )
                 executeKillSwitch(reason: reason, eventType: .proxyChanged, previousPublicIP: snapshot.publicIP)
                 return
@@ -470,23 +494,31 @@ final class AppCoordinator: ObservableObject {
             pendingAutoArmOnVPNReconnect: pendingAutoArmOnVPNReconnect,
             current: localRouteSnapshot
         ) {
-            armProtection()
+            armProtection(stabilizeForVPNConnect: true)
         }
 
         // If armed before VPN connected, promote baseline once an active VPN tunnel comes up
         if protectionState == .armed, let baseline = baselineSnapshot {
             let promoted = VPNRouteAnalyzer.promoteBaselineIfVPNConnected(
                 baseline: baseline,
-                current: localRouteSnapshot
+                current: localRouteSnapshot,
+                localInfo: localInfo
             )
-            if promoted.vpnActive != baseline.vpnActive ||
-               promoted.activeVPNInterface != baseline.activeVPNInterface {
+            if !baseline.vpnActive && promoted.vpnActive {
                 baselineSnapshot = promoted
+                beginVPNConnectStabilizationWindow()
+            } else if isInVPNConnectGracePeriod {
+                baselineSnapshot = VPNRouteAnalyzer.syncBaselineDuringStabilization(
+                    baseline: baseline,
+                    routeSnapshot: localRouteSnapshot,
+                    localInfo: localInfo
+                )
             }
         }
 
         // 1. Instant local/Wi-Fi/VPN trigger evaluation BEFORE waiting for HTTP
-        if protectionState == .armed, let baseline = baselineSnapshot {
+        // Suppressed during the brief VPN connect/reconnect stabilization window so handshake DNS/route updates don't flap
+        if protectionState == .armed, !isInVPNConnectGracePeriod, let baseline = baselineSnapshot {
             if let instantReason = evaluateLocalTriggers(baseline: baseline, current: localInfo) {
                 executeKillSwitch(reason: instantReason.reason, eventType: instantReason.eventType, previousPublicIP: previousSnapshot.publicIP)
                 return
@@ -539,10 +571,14 @@ final class AppCoordinator: ObservableObject {
 
             // 3. Evaluate Public IP trigger if armed
             if protectionState == .armed, let baseline = baselineSnapshot {
-                if settings.triggerOnPublicIPChange,
-                   baseline.publicIP != "—",
-                   newIP != baseline.publicIP,
-                   !settings.trustedPublicIPs.contains(newIP) {
+                if baseline.publicIP == "—" || isInVPNConnectGracePeriod {
+                    baselineSnapshot = VPNRouteAnalyzer.syncBaselineDuringStabilization(
+                        baseline: baseline,
+                        newPublicIP: newIP
+                    )
+                } else if settings.triggerOnPublicIPChange,
+                          newIP != baseline.publicIP,
+                          !settings.trustedPublicIPs.contains(newIP) {
                     let reason = l10n.t(
                         "تغییر IP عمومی از \(baseline.publicIP) به \(newIP)",
                         "Public IP changed from \(baseline.publicIP) to \(newIP)"
@@ -670,12 +706,20 @@ final class AppCoordinator: ObservableObject {
 
     // MARK: - Arm / Disarm / Kill Switch
 
-    func armProtection() {
+    func armProtection(stabilizeForVPNConnect: Bool = false) {
         lastError = nil
         lastTriggerReason = nil
         lastActionsTaken = []
         pendingAutoArmOnVPNReconnect = false
-        baselineSnapshot = snapshot
+        var newBaseline = snapshot
+        if stabilizeForVPNConnect {
+            // Reset public IP so the newly connected VPN's IP is adopted on the next fetch instead of false-triggering
+            newBaseline.publicIP = "—"
+            beginVPNConnectStabilizationWindow()
+        } else {
+            vpnConnectGraceUntil = nil
+        }
+        baselineSnapshot = newBaseline
         protectionState = .armed
 
         if settings.strictVPNOnlyMode {
@@ -860,11 +904,16 @@ final class AppCoordinator: ObservableObject {
                 if isAutoRestore {
                     self.protectionState = .armed
                     self.pendingAutoArmOnVPNReconnect = false
+                    var refreshedBaseline = self.snapshot
+                    refreshedBaseline.publicIP = "—"
+                    self.baselineSnapshot = refreshedBaseline
+                    self.beginVPNConnectStabilizationWindow()
                     self.lastTriggerReason = nil
                 } else {
                     self.protectionState = .disarmed
                     self.pendingAutoArmOnVPNReconnect = self.settings.autoArmOnLaunch || self.settings.smartAutoRestore
                     self.baselineSnapshot = nil
+                    self.vpnConnectGraceUntil = nil
                     self.lastTriggerReason = nil
                 }
                 self.lastActionsTaken = finalActions

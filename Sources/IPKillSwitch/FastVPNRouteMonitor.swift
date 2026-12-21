@@ -186,12 +186,19 @@ enum VPNRouteAnalyzer {
     /// 1. Complete VPN teardown (`vpnActive` went `true -> false`)
     /// 2. Default route reverting to `en0` while a stale `utun*` still holds an IPv4 address
     /// 3. The specific active routed VPN interface from baseline disappearing while another unrelated `utun*` stays up
+    ///
+    /// When `isWithinConnectGracePeriod` is true (initial VPN handshake / reconnect stabilization),
+    /// transient route flickers or `utun` handoffs are suppressed so the app doesn't flap or false-trigger.
     static func didVPNRouteDrop(
         baselineVPNActive: Bool,
         baselineActiveVPNInterface: String?,
-        current: VPNRouteSnapshot
+        current: VPNRouteSnapshot,
+        isWithinConnectGracePeriod: Bool = false
     ) -> Bool {
         guard baselineVPNActive else { return false }
+        if isWithinConnectGracePeriod {
+            return false
+        }
         if !current.hasActiveRoutedVPN {
             return true
         }
@@ -214,9 +221,12 @@ enum VPNRouteAnalyzer {
 
     /// If protection was armed before a VPN connected (`baseline.vpnActive == false`),
     /// promotes the baseline once an active routed VPN tunnel comes up so any subsequent drop triggers Kill Switch.
+    /// Resets `publicIP` to `"—"` so the VPN's newly assigned public IP is adopted as the baseline instead of
+    /// falsely triggering a public IP change against the pre-VPN ISP IP.
     static func promoteBaselineIfVPNConnected(
         baseline: NetworkSnapshot,
-        current: VPNRouteSnapshot
+        current: VPNRouteSnapshot,
+        localInfo: LocalNetworkInfo? = nil
     ) -> NetworkSnapshot {
         guard !baseline.vpnActive, current.hasActiveRoutedVPN else {
             return baseline
@@ -225,7 +235,47 @@ enum VPNRouteAnalyzer {
         promoted.vpnActive = true
         promoted.vpnInterfaces = current.vpnInterfaces
         promoted.activeVPNInterface = current.activeRoutedVPNInterface
+        promoted.publicIP = "—"
+        if let localInfo {
+            promoted.localIP = localInfo.localIP
+            promoted.gatewayIP = localInfo.gatewayIP
+            promoted.dnsServers = localInfo.dnsServers
+            promoted.interfaceName = localInfo.interfaceName
+            promoted.systemProxy = localInfo.systemProxy
+        }
         return promoted
+    }
+
+    /// Syncs transient VPN handshake updates (new `utun` interface, DNS, gateway, local IP, or first VPN public IP)
+    /// into the armed baseline while inside the initial VPN connect/reconnect stabilization window.
+    static func syncBaselineDuringStabilization(
+        baseline: NetworkSnapshot,
+        routeSnapshot: VPNRouteSnapshot? = nil,
+        localInfo: LocalNetworkInfo? = nil,
+        newPublicIP: String? = nil
+    ) -> NetworkSnapshot {
+        var updated = baseline
+        if let routeSnapshot, routeSnapshot.hasActiveRoutedVPN {
+            updated.vpnActive = true
+            updated.vpnInterfaces = routeSnapshot.vpnInterfaces
+            updated.activeVPNInterface = routeSnapshot.activeRoutedVPNInterface
+        }
+        if let localInfo {
+            updated.localIP = localInfo.localIP
+            updated.gatewayIP = localInfo.gatewayIP
+            updated.dnsServers = localInfo.dnsServers
+            updated.interfaceName = localInfo.interfaceName
+            updated.systemProxy = localInfo.systemProxy
+            if localInfo.vpnActive {
+                updated.vpnActive = true
+                updated.vpnInterfaces = localInfo.vpnInterfaces
+                updated.activeVPNInterface = localInfo.activeVPNInterface
+            }
+        }
+        if let newPublicIP, newPublicIP != "—" {
+            updated.publicIP = newPublicIP
+        }
+        return updated
     }
 }
 
