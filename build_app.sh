@@ -1,45 +1,54 @@
 #!/bin/bash
+# Builds IPKillSwitch.app (universal arm64 + x86_64), bundles the pf helper,
+# signs ad-hoc and writes a versioned zip to releases/.
+#
+#   ./build_app.sh            build + run all tests first
+#   SKIP_TESTS=1 ./build_app.sh
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR"
 
-# Load VERSION and BUILD
+# shellcheck source=VERSION
 source "$SCRIPT_DIR/VERSION"
 echo "Building IPKillSwitch v${VERSION} (Build ${BUILD})..."
 
-mkdir -p /tmp/ipkillswitch-module-cache
-export CLANG_MODULE_CACHE_PATH=/tmp/ipkillswitch-module-cache
-export SWIFT_MODULE_CACHE_PATH=/tmp/ipkillswitch-module-cache
-export TMPDIR=/tmp
+CACHE_DIR="${TMPDIR:-/tmp}/ipkillswitch-module-cache"
+mkdir -p "$CACHE_DIR"
+export CLANG_MODULE_CACHE_PATH="$CACHE_DIR"
+export SWIFT_MODULE_CACHE_PATH="$CACHE_DIR"
 
-# 1. Generate macOS AppIcon.icns directly
+# 0. Tests: a release is only built from a tree whose tests pass.
+if [[ "${SKIP_TESTS:-0}" != "1" ]]; then
+  echo "Running tests..."
+  bash "$SCRIPT_DIR/tests/run_all.sh"
+fi
+
+# 1. App icon
 echo "Generating macOS App Icon..."
 ICNS_PATH="$SCRIPT_DIR/AppIcon.icns"
 swift "$SCRIPT_DIR/generate_icon.swift" "$ICNS_PATH"
 
-# 2. Build .app bundle
+# 2. Universal binary: one release build per architecture, then lipo.
+STAGE="$(mktemp -d "${TMPDIR:-/tmp}/ipks-build.XXXXXX")"
+trap 'rm -rf "$STAGE"' EXIT
+for ARCH in arm64 x86_64; do
+  echo "Compiling for $ARCH..."
+  swift build -c release --triple "$ARCH-apple-macosx13.0" --product IPKillSwitch
+  BIN_DIR="$(swift build -c release --triple "$ARCH-apple-macosx13.0" --show-bin-path)"
+  cp "$BIN_DIR/IPKillSwitch" "$STAGE/IPKillSwitch-$ARCH"
+done
+
 APP_BUNDLE="$SCRIPT_DIR/IPKillSwitch.app"
 rm -rf "$APP_BUNDLE"
-mkdir -p "$APP_BUNDLE/Contents/MacOS"
-mkdir -p "$APP_BUNDLE/Contents/Resources"
+mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
+lipo -create "$STAGE/IPKillSwitch-arm64" "$STAGE/IPKillSwitch-x86_64" -output "$APP_BUNDLE/Contents/MacOS/IPKillSwitch"
+chmod +x "$APP_BUNDLE/Contents/MacOS/IPKillSwitch"
+lipo -info "$APP_BUNDLE/Contents/MacOS/IPKillSwitch"
 
 cp "$ICNS_PATH" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
-
-echo "Compiling Swift sources..."
-swiftc -O \
-  -target arm64-apple-macosx13.0 \
-  -module-cache-path /tmp/ipkillswitch-module-cache \
-  -framework SwiftUI \
-  -framework AppKit \
-  -framework CoreWLAN \
-  -framework SystemConfiguration \
-  -framework Network \
-  -framework UserNotifications \
-  "$SCRIPT_DIR"/Sources/IPKillSwitch/*.swift \
-  -o "$APP_BUNDLE/Contents/MacOS/IPKillSwitch"
-
-chmod +x "$APP_BUNDLE/Contents/MacOS/IPKillSwitch"
+# The privileged helper ships inside the bundle; "Install" copies it to a root-owned location.
+install -m 755 "$SCRIPT_DIR/Resources/ipkillswitch-pf-helper.sh" "$APP_BUNDLE/Contents/Resources/ipkillswitch-pf-helper.sh"
 
 cat > "$APP_BUNDLE/Contents/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -80,10 +89,11 @@ EOF
 
 echo "Signing app bundle (ad-hoc)..."
 codesign --force --deep --sign - "$APP_BUNDLE"
+codesign --verify --deep --strict "$APP_BUNDLE"
 
-# 3. Create versioned release archive
+# 3. Versioned release archive
 mkdir -p "$SCRIPT_DIR/releases"
-RELEASE_ZIP="$SCRIPT_DIR/releases/IPKillSwitch-v${VERSION}-macOS-arm64.zip"
+RELEASE_ZIP="$SCRIPT_DIR/releases/IPKillSwitch-v${VERSION}-macOS-universal.zip"
 rm -f "$RELEASE_ZIP"
 ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$RELEASE_ZIP"
 
