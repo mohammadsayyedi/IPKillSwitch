@@ -18,8 +18,8 @@ Built with Swift and SwiftUI, designed to run quietly in the macOS menu bar and 
 - **Monitor-Only Alerts (Even When Disarmed)**: Optional visual banner, macOS notification, and sound alert whenever your Public IP or country changes without cutting internet.
 
 ### Zero-Leak Security & Kill Switch Actions
-- **Strict VPN-Only Firewall Mode (`pf`)**: Kernel-level packet filtering that allows traffic only through active VPN tunnel interfaces (`utun*`, `ppp*`, `wg*`), DHCP, and optionally LAN—blocking any leak outside the tunnel.
-- **Instant `pf` Firewall Cutoff (`<20ms`)**: Optional one-click passwordless `/etc/sudoers.d/ipkillswitch` setup for instantaneous firewall activation without password prompts, with optional LAN allowlist.
+- **Strict VPN-Only Firewall Mode (`pf`)**: Kernel-level packet filtering that allows traffic only through the active VPN tunnel (`utun*`, `ppp*`, `wg*`) and to the VPN server itself (read from the macOS VPN service, host routes, or entered by hand), plus DHCP and optionally LAN. DNS outside the tunnel is always dropped, even to the LAN router. If the VPN drops, no packet leaves with your real IP.
+- **Privileged firewall helper (since 3.5.0)**: one root-owned script, installed once from Settings, is the only thing allowed to run without a password. It validates every argument, loads rules from a root-only folder, keeps the system `com.apple` anchors, restores pf's previous on/off state, re-applies the lock at boot, and lets the app detect and repair tampering. It replaces the old `NOPASSWD: /sbin/pfctl` rule and the rule files in `/tmp`.
 - **Active State Flush & DNS Cache Clear**: Runs `pfctl -F states` to terminate existing open TCP/UDP sockets immediately and flushes macOS DNS cache (`dscacheutil` / `mDNSResponder`).
 - **IPv6 Leak Blocking**: Blocks IPv6 traffic (`block drop quick inet6 all`) by default to prevent IPv6 leaks on corporate/public Wi-Fi networks.
 - **Wi-Fi Power-Off, App Force-Quit & Smart Auto-Restore**: Instantly turns off Wi-Fi and force-quits selected apps, with optional **Smart Auto-Restore** to automatically unlock the firewall, re-arm protection, and relaunch closed apps when your VPN/Proxy or trusted IP returns.
@@ -82,7 +82,18 @@ If the `pf` firewall remains active or Wi-Fi is disabled and you want to restore
 ./restore_network.sh
 ```
 
-This reloads the default `/etc/pf.conf` ruleset and turns Wi-Fi back on.
+This removes the IPKillSwitch lock (through the helper if installed, otherwise directly), stops the boot guard from re-applying it, and turns Wi-Fi back on. `sudo ./restore_network.sh --uninstall` also removes the helper.
+
+---
+
+## Tests
+
+```bash
+bash Tests/run_all.sh                       # Swift tests, helper tests (rules checked with pfctl -n), script syntax
+sudo bash Tests/integration_leak_test.sh    # real-network leak test (~1 minute without internet)
+```
+
+Technical details of the no-leak design: [docs/TECHNICAL.md](docs/TECHNICAL.md) (Persian). Changes: [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
@@ -95,7 +106,15 @@ IPKillSwitch/
 ├── build_app.sh                  # Builds IPKillSwitch.app and versioned release zip
 ├── generate_icon.swift           # Programmatically generates AppIcon.icns
 ├── restore_network.sh            # Emergency script to reset pf firewall & Wi-Fi
+├── Resources/
+│   └── ipkillswitch-pf-helper.sh # The only privileged code (pf, anchors, /etc/hosts)
+├── Tests/                        # Swift tests, helper tests, integration leak test
+├── docs/TECHNICAL.md             # No-leak design and every fix (Persian)
 └── Sources/IPKillSwitch/
+    ├── FirewallController.swift  # Client for the privileged helper
+    ├── FirewallPlan.swift        # Validated lock plans
+    ├── PublicIPConsensus.swift   # Public IP consensus and kill-switch verdict
+    ├── IPAddressTools.swift      # IP / CIDR / tunnel-name validation
     ├── IPKillSwitchApp.swift
     ├── AppCoordinator.swift
     ├── KillSwitchEngine.swift

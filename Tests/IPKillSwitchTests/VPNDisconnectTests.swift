@@ -108,12 +108,16 @@ struct VPNDisconnectTests {
         ))
     }
 
-    @Test("Validates KillSwitchEngine PF block rules with live macOS pfctl -n")
+    @Test("Validates the emergency block rules the helper loads with live macOS pfctl -n")
     func testLivePFCTLValidationOfEmergencyBlockRules() throws {
-        let path = "/tmp/ipkillswitch_v33_test_\(UUID().uuidString).pf.conf"
+        let path = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ipkillswitch_test_\(UUID().uuidString).pf.conf").path
         defer { try? FileManager.default.removeItem(atPath: path) }
 
-        let rules = KillSwitchEngine.generateBlockRules(allowLAN: true, blockIPv6: true)
+        // Since 3.5.0 the rules come from the privileged helper, not from the app.
+        let plan = FirewallLockPlan.block(allowLAN: true, blockIPv6: true, persist: false)
+        let rules = try HelperScript.render(plan)
+        #expect(rules.contains("block drop quick all"))
         try rules.write(toFile: path, atomically: true, encoding: .utf8)
 
         let proc = Process()

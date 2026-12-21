@@ -21,3 +21,6 @@ AppIcon.icns
 releases/
 *.zip
 *.dmg
+
+# Personal clippings
+*.textClipping

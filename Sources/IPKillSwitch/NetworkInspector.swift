@@ -103,28 +103,90 @@ final class NetworkInspector {
         )
     }
 
-    func fetchPublicIP() async -> String? {
-        let endpoints = [
-            "https://api.ipify.org",
-            "https://icanhazip.com",
-            "https://ifconfig.me/ip"
-        ]
+    /// IPv4-only "what is my IP" services. Mixed-family services (icanhazip.com,
+    /// ifconfig.me) answered with IPv6 whenever IPv6 was available, and an IPv6
+    /// answer compared with an IPv4 baseline fired the kill switch for nothing.
+    static let publicIPv4Endpoints = [
+        "https://api4.ipify.org",
+        "https://ipv4.icanhazip.com",
+        "https://v4.ident.me"
+    ]
 
-        for urlString in endpoints {
-            guard let url = URL(string: urlString) else { continue }
-            do {
-                let (data, response) = try await session.data(from: url)
-                guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { continue }
-                if let raw = String(data: data, encoding: .utf8)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines),
-                   isValidIPAddress(raw) {
-                    return raw
+    /// Asks all IPv4 services in parallel and returns as soon as two agree
+    /// (worst case one request timeout). One answer alone is `.single`;
+    /// disagreeing answers are `.conflicting` and the caller asks again.
+    func fetchPublicIPv4Consensus() async -> ConsensusResult {
+        let session = self.session
+        return await withTaskGroup(of: String?.self) { group in
+            for urlString in Self.publicIPv4Endpoints {
+                guard let url = URL(string: urlString) else { continue }
+                group.addTask {
+                    do {
+                        let (data, response) = try await session.data(from: url)
+                        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return nil }
+                        let raw = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        return IPAddressTools.family(of: raw) == .v4 ? raw : nil
+                    } catch {
+                        return nil
+                    }
                 }
-            } catch {
-                continue
+            }
+            var answers: [String] = []
+            for await answer in group {
+                if let answer { answers.append(answer) }
+                if PublicIPConsensus.isDecisive(answers) {
+                    group.cancelAll()
+                    break
+                }
+            }
+            return PublicIPConsensus.resolve(answers)
+        }
+    }
+
+    /// Display / compatibility value: the consensus address, if any.
+    func fetchPublicIP() async -> String? {
+        await fetchPublicIPv4Consensus().displayValue
+    }
+
+    /// VPN server addresses macOS publishes for active VPN services
+    /// (`ServerAddress` in State:/Network/Service/<id>/IPv4: IKEv2, IPSec, PPP and
+    /// NetworkExtension VPNs such as NordVPN). Host names are resolved.
+    func vpnServerAddresses() -> [String] {
+        guard let store = SCDynamicStoreCreate(nil, "IPKillSwitch" as CFString, nil, nil),
+              let keys = SCDynamicStoreCopyKeyList(store, "State:/Network/Service/.*/IPv4" as CFString) as? [String] else {
+            return []
+        }
+        var result: [String] = []
+        for key in keys {
+            guard let dict = SCDynamicStoreCopyValue(store, key as CFString) as? [String: Any],
+                  let iface = dict["InterfaceName"] as? String,
+                  IPAddressTools.isTunnelInterface(iface),
+                  let server = dict["ServerAddress"] as? String else { continue }
+            for ip in Self.resolve(server) where IPAddressTools.isUsableEndpoint(ip) && !result.contains(ip) {
+                result.append(ip)
             }
         }
-        return nil
+        return result
+    }
+
+    private static func resolve(_ host: String) -> [String] {
+        if let ip = IPAddressTools.canonical(host) { return [ip] }
+        var hints = addrinfo(ai_flags: 0, ai_family: AF_UNSPEC, ai_socktype: SOCK_DGRAM, ai_protocol: 0,
+                             ai_addrlen: 0, ai_canonname: nil, ai_addr: nil, ai_next: nil)
+        var res: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(host, nil, &hints, &res) == 0, let first = res else { return [] }
+        defer { freeaddrinfo(first) }
+        var out: [String] = []
+        var cur: UnsafeMutablePointer<addrinfo>? = first
+        while let ai = cur {
+            var buf = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            if getnameinfo(ai.pointee.ai_addr, ai.pointee.ai_addrlen, &buf, socklen_t(buf.count), nil, 0, NI_NUMERICHOST) == 0 {
+                let ip = String(cString: buf)
+                if !out.contains(ip) { out.append(ip) }
+            }
+            cur = ai.pointee.ai_next
+        }
+        return out
     }
 
     private func cachedGeoInfo(for ip: String) -> GeoIPInfo? {
@@ -384,7 +446,10 @@ final class NetworkInspector {
         if power.lowercased().contains(": off") {
             return "Wi-Fi Off"
         }
-        return "Connected (\(wifiDevice))"
+        // SSID unknown (no Location permission, or redacted). Report it as unknown
+        // instead of inventing "Connected (en0)": comparing that placeholder with a
+        // real SSID read later fired the Wi-Fi trigger for nothing.
+        return "—"
     }
 
     private func isValidIPAddress(_ ip: String) -> Bool {
@@ -397,19 +462,8 @@ final class NetworkInspector {
     }
 
     private func runShellSync(_ executable: String, _ arguments: [String]) -> String {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = arguments
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = Pipe()
-        do {
-            try process.run()
-            process.waitUntilExit()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            return String(data: data, encoding: .utf8) ?? ""
-        } catch {
-            return ""
-        }
+        // ProcessRunner reads the pipes while the process runs; waiting first could
+        // deadlock on output larger than the pipe buffer (e.g. scutil --dns).
+        ProcessRunner.run(executable, arguments).stdout
     }
 }
