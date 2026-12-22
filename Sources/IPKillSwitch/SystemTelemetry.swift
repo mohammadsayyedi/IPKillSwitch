@@ -728,6 +728,7 @@ final class SystemTelemetryController: ObservableObject {
     private var dailyRecords: [String: DailyTelemetryRecord] = [:]
     private var samplingTask: Task<Void, Never>?
     private var tickCount: Int = 0
+    private var isForeground: Bool = false
     private var consecutiveHighCPU: Int = 0
     private var consecutiveHighRAM: Int = 0
     private var consecutiveNetSpike: Int = 0
@@ -767,13 +768,24 @@ final class SystemTelemetryController: ObservableObject {
         }
     }
 
+    func setForeground(_ active: Bool) {
+        guard isForeground != active else { return }
+        isForeground = active
+        if active {
+            Task { @MainActor [weak self] in
+                await self?.collectSample()
+            }
+        }
+    }
+
     private func startSampling() {
         samplingTask?.cancel()
         samplingTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { break }
                 await self.collectSample()
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                let sleepSec: UInt64 = self.isForeground ? 2 : 15
+                try? await Task.sleep(nanoseconds: sleepSec * 1_000_000_000)
             }
         }
     }
@@ -787,7 +799,7 @@ final class SystemTelemetryController: ObservableObject {
         }
 
         tickCount += 1
-        if tickCount == 1 || tickCount % 2 == 0 {
+        if isForeground && (tickCount == 1 || tickCount % 2 == 0) {
             let (cpu, mem) = await hardwareMonitor.fetchTopProcesses(limit: 8)
             topCPUProcesses = cpu
             topMemoryProcesses = mem

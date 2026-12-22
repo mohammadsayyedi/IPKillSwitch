@@ -61,7 +61,7 @@ struct GeoConnectionMapView: View {
 
             ZStack(alignment: .topLeading) {
                 // Dark ocean background + world continents + animated great-circle arcs
-                TimelineView(.animation(minimumInterval: isPaused ? 1.0 : 1.0 / 24.0, paused: isPaused)) { timeline in
+                TimelineView(.animation(minimumInterval: isPaused ? 1.0 : 1.0 / 12.0, paused: isPaused)) { timeline in
                     let phase = isPaused ? 0.45 : (timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 2.8) / 2.8)
 
                     Canvas { ctx, size in

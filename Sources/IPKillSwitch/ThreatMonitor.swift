@@ -1004,6 +1004,7 @@ final class ThreatMonitorController: ObservableObject {
 
     private let scanner = ThreatScannerService()
     private var timer: Timer?
+    private var isForeground: Bool = false
 
     var suspiciousCount: Int { connections.filter { $0.severity == .suspicious }.count }
     var criticalCount: Int { connections.filter { $0.severity == .critical }.count }
@@ -1034,14 +1035,41 @@ final class ThreatMonitorController: ObservableObject {
         restartTimer()
         Task {
             await scanPersistence()
-            await scanNow()
+        }
+    }
+
+    func setForeground(_ active: Bool) {
+        guard isForeground != active else { return }
+        isForeground = active
+        restartTimer()
+        if active && isMonitoring {
+            let stale = lastScanDate.map { Date().timeIntervalSince($0) >= refreshInterval } ?? true
+            if stale {
+                Task { await scanNow() }
+            }
         }
     }
 
     func restartTimer() {
         timer?.invalidate()
+        timer = nil
         guard isMonitoring else { return }
-        timer = Timer.scheduledTimer(withTimeInterval: refreshInterval, repeats: true) { [weak self] _ in
+
+        let ud = UserDefaults.standard
+        let autoKill = ud.bool(forKey: "ipks_antitunnel_autokill")
+        let needsBackgroundProtection = autoBlockCriticalThreats || autoKill
+
+        let effectiveInterval: Double
+        if isForeground {
+            effectiveInterval = max(2.0, refreshInterval)
+        } else if needsBackgroundProtection {
+            effectiveInterval = max(30.0, refreshInterval)
+        } else {
+            // Pause heavy lsof/nettop/ps polling when Threats tab is not visible and auto-actions are off
+            return
+        }
+
+        timer = Timer.scheduledTimer(withTimeInterval: effectiveInterval, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 await self?.scanNow()
             }

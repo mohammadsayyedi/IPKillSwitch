@@ -271,6 +271,15 @@ struct DashboardView: View {
                 ui.selectedTab = .activityMap
             }
         }
+        .onAppear {
+            coordinator.updateDashboardVisibility(visible: true, tab: ui.selectedTab)
+        }
+        .onDisappear {
+            coordinator.updateDashboardVisibility(visible: false, tab: ui.selectedTab)
+        }
+        .onChange(of: ui.selectedTab) { newTab in
+            coordinator.updateDashboardVisibility(visible: true, tab: newTab)
+        }
     }
 
     private var overviewContent: some View {

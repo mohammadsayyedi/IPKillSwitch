@@ -1221,7 +1221,7 @@ private struct ActivityDiagramCanvas: View {
 
             ScrollView([.vertical]) {
                 ZStack(alignment: .topLeading) {
-                    TimelineView(.animation(minimumInterval: isPaused ? 1.0 : 1.0 / 30.0, paused: isPaused)) { timeline in
+                    TimelineView(.animation(minimumInterval: isPaused ? 1.0 : 1.0 / 12.0, paused: isPaused)) { timeline in
                         let phase = isPaused ? 0.5 : (timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 2.4) / 2.4)
 
                         Canvas { ctx, size in

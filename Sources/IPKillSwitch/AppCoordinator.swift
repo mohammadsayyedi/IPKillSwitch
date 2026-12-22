@@ -97,6 +97,8 @@ final class AppCoordinator: ObservableObject {
     private var lastFirewallVerify: Date?
     private static let firewallVerifyInterval: TimeInterval = 10
     private var pendingFastRecheck = false
+    private var isDashboardVisible = false
+    private var activeDashboardTab: DashboardTab = .overview
     private var currentWiFiDevice: String = "en0"
     private var hasRecordedInitial = false
     private var didAutoArm = false
@@ -278,27 +280,42 @@ final class AppCoordinator: ObservableObject {
         }
     }
 
+    func updateDashboardVisibility(visible: Bool, tab: DashboardTab) {
+        isDashboardVisible = visible
+        activeDashboardTab = tab
+        threatMonitor.setForeground(visible && tab == .threats)
+        systemTelemetry.setForeground(visible && tab == .system)
+    }
+
     private func startTrafficMonitorLoop() {
         trafficTask?.cancel()
         trafficTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { break }
-                let snap = await Task.detached(priority: .utility) { [monitor = self.trafficMonitor] in
-                    monitor.sample()
-                }.value
-                if Task.isCancelled { break }
-                self.traffic = snap
-                if snap.errorMessage == nil {
-                    self.speedHistory.append(SpeedSample(
-                        timestamp: snap.timestamp,
-                        downloadRate: snap.totalRateIn,
-                        uploadRate: snap.totalRateOut
-                    ))
-                    if self.speedHistory.count > 60 {
-                        self.speedHistory.removeFirst(self.speedHistory.count - 60)
+                let needsFastSample = self.isDashboardVisible && self.activeDashboardTab == .traffic
+                let needsMediumSample = (self.isDashboardVisible && self.activeDashboardTab == .overview) || self.settings.showDesktopWidget
+
+                if needsFastSample || needsMediumSample {
+                    let snap = await Task.detached(priority: .utility) { [monitor = self.trafficMonitor] in
+                        monitor.sample()
+                    }.value
+                    if Task.isCancelled { break }
+                    self.traffic = snap
+                    if snap.errorMessage == nil {
+                        self.speedHistory.append(SpeedSample(
+                            timestamp: snap.timestamp,
+                            downloadRate: snap.totalRateIn,
+                            uploadRate: snap.totalRateOut
+                        ))
+                        if self.speedHistory.count > 60 {
+                            self.speedHistory.removeFirst(self.speedHistory.count - 60)
+                        }
                     }
+                    let sleepSec: UInt64 = needsFastSample ? 2 : 5
+                    try? await Task.sleep(nanoseconds: sleepSec * 1_000_000_000)
+                } else {
+                    try? await Task.sleep(nanoseconds: 5_000_000_000)
                 }
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
             }
         }
     }
@@ -314,7 +331,8 @@ final class AppCoordinator: ObservableObject {
         pingStabilityTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { break }
-                if !self.firewallCurrentlyBlocked && !self.wifiCurrentlyTurnedOff {
+                let needsPing = self.isDashboardVisible && (self.activeDashboardTab == .traffic || self.activeDashboardTab == .overview)
+                if needsPing && !self.firewallCurrentlyBlocked && !self.wifiCurrentlyTurnedOff {
                     let host = self.settings.pingStabilityHost
                     let sample = await Task.detached(priority: .utility) { [monitor = self.pingStabilityMonitor] in
                         monitor.probe(host: host)
@@ -333,8 +351,10 @@ final class AppCoordinator: ObservableObject {
                         totalProbes: self.pingTotalProbes,
                         lostProbes: self.pingLostProbes
                     )
+                    try? await Task.sleep(nanoseconds: 4_000_000_000)
+                } else {
+                    try? await Task.sleep(nanoseconds: 5_000_000_000)
                 }
-                try? await Task.sleep(nanoseconds: 3_000_000_000)
             }
         }
     }
