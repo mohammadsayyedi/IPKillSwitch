@@ -515,12 +515,21 @@ final class AppCoordinator: ObservableObject {
             return
         }
 
+        checkGeneration &+= 1
+        let myGeneration = checkGeneration
         isCheckingNow = true
-        defer { isCheckingNow = false }
+        defer {
+            if checkGeneration == myGeneration {
+                isCheckingNow = false
+            }
+        }
 
         let localInfo = await Task.detached(priority: .userInitiated) { [inspector] in
             inspector.inspectLocalNetwork()
         }.value
+
+        // Discard stale check if a newer check has already started
+        guard checkGeneration == myGeneration else { return }
 
         currentWiFiDevice = localInfo.wifiDevice
         let previousSnapshot = snapshot
@@ -655,7 +664,7 @@ final class AppCoordinator: ObservableObject {
                 }
             }
 
-            // 3. Evaluate Public IP trigger if armed
+            // 3. Evaluate Public IP trigger (or promote unresolved "—" baseline) if armed
             if protectionState == .armed, let baseline = baselineSnapshot {
                 if baseline.publicIP == "—" || isInVPNConnectGracePeriod {
                     baselineSnapshot = VPNRouteAnalyzer.syncBaselineDuringStabilization(
@@ -964,6 +973,28 @@ final class AppCoordinator: ObservableObject {
         } else {
             performRestoreNow()
         }
+    }
+
+    nonisolated static func evaluatePublicIPUpdate(
+        baseline: NetworkSnapshot,
+        newIP: String,
+        triggerEnabled: Bool,
+        trustedIPs: [String]
+    ) -> (promotedBaseline: NetworkSnapshot?, shouldTrigger: Bool) {
+        guard !newIP.isEmpty, newIP != "—" else {
+            return (nil, false)
+        }
+        // If armed before a public IP was resolved (e.g. offline at launch or right after VPN reconnect),
+        // lock in the first resolved public IP as baseline so any subsequent change triggers Kill Switch.
+        if baseline.publicIP == "—" || baseline.publicIP.isEmpty {
+            var promoted = baseline
+            promoted.publicIP = newIP
+            return (promoted, false)
+        }
+        if triggerEnabled, newIP != baseline.publicIP, !trustedIPs.contains(newIP) {
+            return (nil, true)
+        }
+        return (nil, false)
     }
 
     nonisolated static func shouldRelaunchKilledApps(relaunchSettingEnabled: Bool, isAutoRestore: Bool) -> Bool {

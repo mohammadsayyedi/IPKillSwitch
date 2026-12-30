@@ -112,17 +112,34 @@ final class NetworkInspector {
         "https://v4.ident.me"
     ]
 
-    /// Asks all IPv4 services in parallel and returns as soon as two agree
-    /// (worst case one request timeout). One answer alone is `.single`;
-    /// disagreeing answers are `.conflicting` and the caller asks again.
+    /// Asks all IPv4 services in parallel using a fresh ephemeral URLSession (so macOS
+    /// never reuses stale TCP/TLS keep-alive sockets or cached proxy state across VPN/IP
+    /// transitions) and returns as soon as two agree.
     func fetchPublicIPv4Consensus() async -> ConsensusResult {
-        let session = self.session
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 2.5
+        config.timeoutIntervalForResource = 3.0
+        config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        config.urlCache = nil
+        config.httpShouldUsePipelining = false
+        config.httpAdditionalHeaders = [
+            "User-Agent": "IPKillSwitch-macOS/1.0",
+            "Connection": "close",
+            "Cache-Control": "no-cache"
+        ]
+        let freshSession = URLSession(configuration: config)
+        defer { freshSession.finishTasksAndInvalidate() }
+
         return await withTaskGroup(of: String?.self) { group in
             for urlString in Self.publicIPv4Endpoints {
                 guard let url = URL(string: urlString) else { continue }
                 group.addTask {
+                    var request = URLRequest(url: url)
+                    request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+                    request.timeoutInterval = 2.5
+                    request.setValue("close", forHTTPHeaderField: "Connection")
                     do {
-                        let (data, response) = try await session.data(from: url)
+                        let (data, response) = try await freshSession.data(for: request)
                         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return nil }
                         let raw = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                         return IPAddressTools.family(of: raw) == .v4 ? raw : nil
