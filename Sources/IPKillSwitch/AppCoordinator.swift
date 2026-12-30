@@ -88,6 +88,7 @@ final class AppCoordinator: ObservableObject {
     private var backgroundActivity: NSObjectProtocol?
     private var isFastChecking = false
     private var pendingFastRecheck = false
+    private var checkGeneration: UInt64 = 0
     private var currentWiFiDevice: String = "en0"
     private var hasRecordedInitial = false
     private var didAutoArm = false
@@ -392,10 +393,10 @@ final class AppCoordinator: ObservableObject {
             }
 
             if settings.triggerOnSystemProxyChange,
-               baseline.systemProxy.signature != proxyInfo.signature {
+               activeBaseline.systemProxy.signature != proxyInfo.signature {
                 let reason = l10n.t(
-                    "پروکسی سیستم تغییر کرد یا قطع شد (\(baseline.systemProxy.summary) → \(proxyInfo.summary))",
-                    "System Proxy changed/dropped (\(baseline.systemProxy.summary) → \(proxyInfo.summary))"
+                    "پروکسی سیستم تغییر کرد یا قطع شد (\(activeBaseline.systemProxy.summary) → \(proxyInfo.summary))",
+                    "System Proxy changed/dropped (\(activeBaseline.systemProxy.summary) → \(proxyInfo.summary))"
                 )
                 executeKillSwitch(reason: reason, eventType: .proxyChanged, previousPublicIP: snapshot.publicIP)
                 return
@@ -434,12 +435,21 @@ final class AppCoordinator: ObservableObject {
             return
         }
 
+        checkGeneration &+= 1
+        let myGeneration = checkGeneration
         isCheckingNow = true
-        defer { isCheckingNow = false }
+        defer {
+            if checkGeneration == myGeneration {
+                isCheckingNow = false
+            }
+        }
 
         let localInfo = await Task.detached(priority: .userInitiated) { [inspector] in
             inspector.inspectLocalNetwork()
         }.value
+
+        // Discard stale check if a newer check has already started
+        guard checkGeneration == myGeneration else { return }
 
         currentWiFiDevice = localInfo.wifiDevice
         let previousSnapshot = snapshot
@@ -471,6 +481,8 @@ final class AppCoordinator: ObservableObject {
             current: localRouteSnapshot
         ) {
             armProtection()
+            // Clear stale pre-VPN public IP so the freshly fetched VPN IP below is locked in as baseline
+            baselineSnapshot?.publicIP = "—"
         }
 
         // If armed before VPN connected, promote baseline once an active VPN tunnel comes up
@@ -495,6 +507,10 @@ final class AppCoordinator: ObservableObject {
 
         // 2. Fetch Public IP
         let fetchedPublicIP = await inspector.fetchPublicIP()
+
+        // Discard stale HTTP response if a newer check started while this request was in flight
+        guard checkGeneration == myGeneration else { return }
+
         if let newIP = fetchedPublicIP {
             let oldIP = snapshot.publicIP
             let oldCountry = snapshot.country
@@ -537,12 +553,18 @@ final class AppCoordinator: ObservableObject {
                 }
             }
 
-            // 3. Evaluate Public IP trigger if armed
+            // 3. Evaluate Public IP trigger (or promote unresolved "—" baseline) if armed
             if protectionState == .armed, let baseline = baselineSnapshot {
-                if settings.triggerOnPublicIPChange,
-                   baseline.publicIP != "—",
-                   newIP != baseline.publicIP,
-                   !settings.trustedPublicIPs.contains(newIP) {
+                let ipEval = Self.evaluatePublicIPUpdate(
+                    baseline: baseline,
+                    newIP: newIP,
+                    triggerEnabled: settings.triggerOnPublicIPChange,
+                    trustedIPs: settings.trustedPublicIPs
+                )
+                if let promoted = ipEval.promotedBaseline {
+                    baselineSnapshot = promoted
+                }
+                if ipEval.shouldTrigger {
                     let reason = l10n.t(
                         "تغییر IP عمومی از \(baseline.publicIP) به \(newIP)",
                         "Public IP changed from \(baseline.publicIP) to \(newIP)"
@@ -822,6 +844,28 @@ final class AppCoordinator: ObservableObject {
         } else {
             performRestoreNow()
         }
+    }
+
+    nonisolated static func evaluatePublicIPUpdate(
+        baseline: NetworkSnapshot,
+        newIP: String,
+        triggerEnabled: Bool,
+        trustedIPs: [String]
+    ) -> (promotedBaseline: NetworkSnapshot?, shouldTrigger: Bool) {
+        guard !newIP.isEmpty, newIP != "—" else {
+            return (nil, false)
+        }
+        // If armed before a public IP was resolved (e.g. offline at launch or right after VPN reconnect),
+        // lock in the first resolved public IP as baseline so any subsequent change triggers Kill Switch.
+        if baseline.publicIP == "—" || baseline.publicIP.isEmpty {
+            var promoted = baseline
+            promoted.publicIP = newIP
+            return (promoted, false)
+        }
+        if triggerEnabled, newIP != baseline.publicIP, !trustedIPs.contains(newIP) {
+            return (nil, true)
+        }
+        return (nil, false)
     }
 
     nonisolated static func shouldRelaunchKilledApps(relaunchSettingEnabled: Bool, isAutoRestore: Bool) -> Bool {

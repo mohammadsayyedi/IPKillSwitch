@@ -107,24 +107,59 @@ final class NetworkInspector {
         let endpoints = [
             "https://api.ipify.org",
             "https://icanhazip.com",
+            "https://checkip.amazonaws.com",
             "https://ifconfig.me/ip"
         ]
 
-        for urlString in endpoints {
-            guard let url = URL(string: urlString) else { continue }
-            do {
-                let (data, response) = try await session.data(from: url)
-                guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { continue }
-                if let raw = String(data: data, encoding: .utf8)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines),
-                   isValidIPAddress(raw) {
-                    return raw
+        // Use a fresh ephemeral URLSession per check so macOS never reuses stale
+        // TCP/TLS keep-alive sockets or cached proxy state across VPN/IP transitions.
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 2.5
+        config.timeoutIntervalForResource = 3.0
+        config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        config.urlCache = nil
+        config.httpShouldUsePipelining = false
+        config.httpAdditionalHeaders = [
+            "User-Agent": "IPKillSwitch-macOS/1.0",
+            "Connection": "close",
+            "Cache-Control": "no-cache"
+        ]
+        let freshSession = URLSession(configuration: config)
+        defer { freshSession.finishTasksAndInvalidate() }
+
+        return await withTaskGroup(of: String?.self) { group in
+            for urlString in endpoints {
+                guard let url = URL(string: urlString) else { continue }
+                group.addTask { [weak self] in
+                    var request = URLRequest(url: url)
+                    request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+                    request.timeoutInterval = 2.5
+                    request.setValue("close", forHTTPHeaderField: "Connection")
+                    do {
+                        let (data, response) = try await freshSession.data(for: request)
+                        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+                            return nil
+                        }
+                        if let raw = String(data: data, encoding: .utf8)?
+                            .trimmingCharacters(in: .whitespacesAndNewlines),
+                           self?.isValidIPAddress(raw) == true {
+                            return raw
+                        }
+                    } catch {
+                        return nil
+                    }
+                    return nil
                 }
-            } catch {
-                continue
             }
+
+            for await result in group {
+                if let ip = result {
+                    group.cancelAll()
+                    return ip
+                }
+            }
+            return nil
         }
-        return nil
     }
 
     private func cachedGeoInfo(for ip: String) -> GeoIPInfo? {

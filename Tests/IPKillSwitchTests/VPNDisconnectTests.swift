@@ -204,4 +204,57 @@ struct VPNDisconnectTests {
             current: droppedSnapshot
         ))
     }
+
+    @Test("Promotes unresolved public IP baseline ('—') then triggers Kill Switch on subsequent IP change")
+    func testPublicIPBaselinePromotionAndTrigger() {
+        let unresolvedBaseline = NetworkSnapshot(publicIP: "—")
+
+        // 1. First resolved IP promotes baseline instead of staying "—" forever
+        let firstEval = AppCoordinator.evaluatePublicIPUpdate(
+            baseline: unresolvedBaseline,
+            newIP: "185.10.20.30",
+            triggerEnabled: true,
+            trustedIPs: []
+        )
+        #expect(firstEval.shouldTrigger == false)
+        #expect(firstEval.promotedBaseline?.publicIP == "185.10.20.30")
+
+        // 2. Same IP does not trigger
+        let promotedBaseline = firstEval.promotedBaseline!
+        let sameEval = AppCoordinator.evaluatePublicIPUpdate(
+            baseline: promotedBaseline,
+            newIP: "185.10.20.30",
+            triggerEnabled: true,
+            trustedIPs: []
+        )
+        #expect(sameEval.shouldTrigger == false)
+        #expect(sameEval.promotedBaseline == nil)
+
+        // 3. Different IP MUST trigger Kill Switch
+        let changedEval = AppCoordinator.evaluatePublicIPUpdate(
+            baseline: promotedBaseline,
+            newIP: "5.112.44.99",
+            triggerEnabled: true,
+            trustedIPs: []
+        )
+        #expect(changedEval.shouldTrigger == true)
+
+        // 4. Trusted IP does not trigger
+        let trustedEval = AppCoordinator.evaluatePublicIPUpdate(
+            baseline: promotedBaseline,
+            newIP: "5.112.44.99",
+            triggerEnabled: true,
+            trustedIPs: ["5.112.44.99"]
+        )
+        #expect(trustedEval.shouldTrigger == false)
+
+        // 5. Disabled trigger does not trigger
+        let disabledEval = AppCoordinator.evaluatePublicIPUpdate(
+            baseline: promotedBaseline,
+            newIP: "5.112.44.99",
+            triggerEnabled: false,
+            trustedIPs: []
+        )
+        #expect(disabledEval.shouldTrigger == false)
+    }
 }
